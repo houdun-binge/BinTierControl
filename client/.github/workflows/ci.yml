@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# 客户端编译期必须绑定中心地址；CI 只构建与跑测试，用本机假地址即可。
+env:
+  BINTIER_CENTER_SERVER: http://127.0.0.1:18080
+
+jobs:
+  test:
+    name: Rust + Frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Frontend deps
+        working-directory: ui
+        run: npm ci
+
+      - name: Frontend build
+        working-directory: ui
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        working-directory: ui
+        run: npx playwright install chromium
+
+      - name: Browser regression
+        working-directory: ui
+        run: npm run test:e2e
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+  desktop:
+    name: Desktop shell (MSVC)
+    # windows-2019 已被 GitHub 从托管 runner 列表移除，指向它的 job 会永远
+    # 停在 queued，把整个 run 卡成未完成状态（连带 CI 状态一直不更新）。
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bintier-desktop
+
+      - name: Frontend build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Desktop check
+        working-directory: crates/bintier-desktop
+        run: cargo check --release --features updater

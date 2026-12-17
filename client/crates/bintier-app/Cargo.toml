@@ -1,0 +1,22 @@
+[package]
+name = "bintier-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bintier-cli"
+path = "src/main.rs"
+
+[dependencies]
+bin-config.workspace = true
+bin-kernel.workspace = true
+bin-instance.workspace = true
+bin-ipc.workspace = true
+bin-state.workspace = true
+bin-platform.workspace = true
+serde.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

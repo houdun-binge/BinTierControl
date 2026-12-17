@@ -1,0 +1,17 @@
+[package]
+name = "bintier-relay-gateway"
+version = "1.0.0"
+edition = "2021"
+description = "BinTier 受管中继网关：按房间计量、限速与周期流量额度强制"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

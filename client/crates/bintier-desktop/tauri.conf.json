@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BinTierControl",
+  "mainBinaryName": "BinTierControl",
+  "version": "1.0.0",
+  "identifier": "dev.bintier.desktop",
+  "build": {
+    "frontendDist": "../../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "BinTierControl",
+        "width": 1360,
+        "height": 880,
+        "minWidth": 960,
+        "minHeight": 620,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "BinTierControl",
+    "copyright": "Copyright (c) 2026 BinTierControl",
+    "category": "Utility",
+    "shortDescription": "BinTierControl 桌面端",
+    "longDescription": "BinTierControl 客户端：基于 EasyTier 2.7.1 的中心化组网，TUN 虚拟组网、实时拓扑与流量。",
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "wix": {
+        "upgradeCode": "223eefaa-b6de-5bb6-9fab-4499e449f70b"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA2NjQ2OTFEOTYyMTIzRDgKUldUWUl5R1dIV2xrQm03S3ZYOFEyL3pHbmVicXhMeHMvVENIenNzbmFuYitjWHR2akVBUDhFdmgK",
+      "endpoints": []
+    }
+  }
+}

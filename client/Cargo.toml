@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bin-config",
+    "crates/bin-kernel",
+    "crates/bin-rpc",
+    "crates/bin-platform",
+    "crates/bin-process",
+    "crates/bin-state",
+    "crates/bin-instance",
+    "crates/bin-ipc",
+    "crates/bintier-app",
+]
+
+# Tauri 桌面外壳单独成 workspace：Tauri 官方只支持 MSVC 工具链，
+# 而本机是 mingw(GNU)，tauri 的构建脚本在 GNU 下会 0xC0000005 崩溃。
+# 命令逻辑全部在 bin-ipc 里，不依赖它。详见 crates/bintier-desktop/README.md
+exclude = ["crates/bintier-desktop"]
+
+[workspace.package]
+version = "1.0.0"
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+sha2 = "0.10"
+hex = "0.4"
+# 关闭 clap 默认的 color 特性：它会经 anstyle-wincon 引入 windows-sys，
+# 与 ureq/native-tls（schannel）引入的 windows-sys 在 windows-gnu 链接时
+# 产生导入表冲突，表现为进程启动即 0xC0000005（std 调 GetConsoleMode 时跳到
+# .idata 的字符串表）。去掉颜色输出后 CLI 稳定；桌面壳不依赖 clap。
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
+ureq = { version = "3.5", default-features = false, features = ["json", "native-tls"] }
+
+bin-config = { path = "crates/bin-config" }
+bin-kernel = { path = "crates/bin-kernel" }
+bin-rpc = { path = "crates/bin-rpc" }
+bin-platform = { path = "crates/bin-platform" }
+bin-process = { path = "crates/bin-process" }
+bin-state = { path = "crates/bin-state" }
+bin-instance = { path = "crates/bin-instance" }
+bin-ipc = { path = "crates/bin-ipc" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+

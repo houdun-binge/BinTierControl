@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+# 发布构建必须绑定真实中心；在仓库 Settings → Variables 配置
+# BINTIER_CENTER_SERVER（http/https），缺失时下一步直接失败。
+env:
+  BINTIER_CENTER_SERVER: ${{ vars.BINTIER_CENTER_SERVER }}
+
+jobs:
+  bundle:
+    name: Build installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # 标签版本必须等于 tauri.conf.json 的 version：
+      # 否则 latest.json 声称的版本和安装包实际版本不一致，客户端会反复提示同一个更新。
+      - name: Require center server
+        shell: pwsh
+        run: |
+          if (-not $env:BINTIER_CENTER_SERVER) {
+            throw "缺少中心地址：请在仓库 Settings → Variables 配置 BINTIER_CENTER_SERVER（http/https）"
+          }
+
+      - name: Check tag matches app version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $ver = (Get-Content crates/bintier-desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($ver -ne $tag) { throw "tag $tag 与 tauri.conf.json 版本 $ver 不一致" }
+          Write-Host "version ok: $ver"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bintier-desktop
+
+      - name: Frontend build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Enable updater capability
+        shell: pwsh
+        run: |
+          # 仓库已带 capabilities/default.json；这里只在缺失时兜底写入，
+          # 避免 CI 覆盖掉本地维护的权限清单。
+          $path = "crates/bintier-desktop/capabilities/default.json"
+          if (Test-Path $path) {
+            Write-Host "capabilities/default.json 已存在，跳过"
+            exit 0
+          }
+          New-Item -ItemType Directory -Force -Path crates/bintier-desktop/capabilities | Out-Null
+          @'
+          {
+            "$schema": "../gen/schemas/desktop-schema.json",
+            "identifier": "default",
+            "description": "Core permissions plus updater",
+            "windows": ["main"],
+            "permissions": ["core:default", "updater:default"]
+          }
+          '@ | Set-Content $path -Encoding utf8
+
+      # 安装包不含 kernel/：首次启动需联网下载内核，或使用便携包。
+      - name: Build NSIS/MSI + updater artifacts
+        working-directory: crates/bintier-desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@2 build --features updater --bundles nsis,msi
+
+      - name: Create draft release and upload
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $dir = "crates/bintier-desktop/target/release/bundle"
+          $setup = Get-ChildItem $dir -Recurse -File -Filter "*setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "setup.exe not found" }
+          $sig = (Get-Content "$($setup.FullName).sig" -Raw).Trim()
+          if (-not $env:GITHUB_REPOSITORY) { throw "缺少 GITHUB_REPOSITORY" }
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($setup.Name)"
+          $manifest = @{
+            version = $ver
+            notes = "BinTierControl $tag"
+            pub_date = (Get-Date).ToUniversalTime().ToString("o")
+            platforms = @{ "windows-x86_64" = @{ signature = $sig; url = $url } }
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content "$dir/latest.json" -Encoding utf8
+
+      - name: Create draft release and upload
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --title "BinTierControl $tag" --notes "自动构建的 Windows 安装包（NSIS/MSI）。需要离线内核请用同版本便携包。"
+          }
+          Get-ChildItem "crates/bintier-desktop/target/release/bundle" -Recurse -File -Include *.exe,*.msi,*.sig,*.json |
+            ForEach-Object { gh release upload $tag $_.FullName --clobber }
+
+      # 必须发布，不能留草稿：updater 走的是 releases/latest/download/latest.json，
+      # 草稿不会出现在 latest 里，客户端就永远收不到更新。
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false --latest

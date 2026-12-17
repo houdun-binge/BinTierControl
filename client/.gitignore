@@ -1,0 +1,22 @@
+target/
+crates/*/target/
+ui/node_modules/
+ui/dist/
+dist/
+*.zip
+.workbuddy/tmp/
+*.pdb
+*.tsbuildinfo
+.workbuddy/
+easytier-panic.log
+dist-release/
+.tmp-patch/
+.tmp-shots/
+.claude/
+# 内部规划文档：只留本地，不进仓库
+BinTier-Next-方案-v2.0.md
+BinTier-产品化-方案-v3.0.md
+
+# 临时下载与截图（验证用，不进仓库）
+.tmp-upd/
+

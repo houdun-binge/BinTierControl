@@ -1,0 +1,413 @@
+@layer components {
+  .welcome-cover {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(420px, 0.92fr);
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-y: auto;
+    background: var(--paper);
+  }
+
+  .welcome-title-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 48px;
+    min-height: 100%;
+    padding: clamp(32px, 6vw, 84px);
+    overflow: hidden;
+    border-right: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .welcome-orbit {
+    pointer-events: none;
+    position: absolute;
+    right: clamp(-210px, -11vw, -100px);
+    bottom: clamp(-230px, -13vw, -120px);
+    width: clamp(360px, 42vw, 620px);
+    aspect-ratio: 1;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    opacity: 0.72;
+  }
+
+  .welcome-orbit::before,
+  .welcome-orbit::after {
+    content: '';
+    position: absolute;
+    border: 1px solid var(--line);
+    border-radius: inherit;
+  }
+
+  .welcome-orbit::before {
+    inset: 13%;
+  }
+
+  .welcome-orbit::after {
+    inset: 31%;
+    border-color: color-mix(in srgb, var(--signal) 40%, var(--line));
+  }
+
+  .welcome-orbit > span {
+    position: absolute;
+    left: 48%;
+    top: 5%;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--signal);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--signal) 14%, transparent);
+  }
+
+  .welcome-brand {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 12px;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 18px;
+  }
+
+  .welcome-brand img {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    object-fit: cover;
+  }
+
+  .welcome-copy {
+    position: relative;
+    z-index: 1;
+    max-width: 670px;
+    margin-block: auto;
+  }
+
+  .welcome-eyebrow {
+    margin: 0 0 18px;
+    color: var(--accent);
+    font: 600 12px/1.2 var(--font-mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .welcome-copy h1 {
+    max-width: 8em;
+    margin: 0;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: clamp(44px, 6.3vw, 84px);
+    font-weight: 500;
+    line-height: 1.06;
+    letter-spacing: -0.045em;
+  }
+
+  .welcome-lead {
+    max-width: 530px;
+    margin: 24px 0 0;
+    color: var(--ink-2);
+    font-size: 16px;
+    line-height: 1.75;
+  }
+
+  .welcome-pillars {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 24px;
+    margin: 0;
+    padding: 0;
+    color: var(--ink-2);
+    font-size: 12px;
+    list-style: none;
+  }
+
+  .welcome-pillars li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .welcome-pillars li::before {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--signal);
+  }
+
+  .welcome-form-panel {
+    display: grid;
+    place-items: center;
+    padding: clamp(24px, 5vw, 70px);
+    background: var(--paper);
+  }
+
+  .welcome-form-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    width: min(100%, 440px);
+    padding: clamp(24px, 3.2vw, 38px);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+
+  .welcome-form-header {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .welcome-form-header h2 {
+    margin: 0;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 27px;
+    font-weight: 500;
+    line-height: 1.25;
+  }
+
+  .welcome-form-header p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+
+  .welcome-auth-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper);
+  }
+
+  .welcome-auth-switch button {
+    min-height: 36px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-2);
+  }
+
+  .welcome-auth-switch button:hover:not(:disabled) {
+    border: 0;
+    background: var(--wash);
+    color: var(--ink);
+  }
+
+  .welcome-auth-switch button[aria-selected='true'] {
+    background: var(--surface-raised);
+    color: var(--ink);
+    box-shadow: var(--shadow-switch);
+  }
+
+  .welcome-auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .welcome-auth-form .field {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .welcome-auth-form .field input {
+    width: 100%;
+  }
+
+  .welcome-field-note {
+    color: var(--ink-3);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .welcome-password-meter {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink-2);
+    font-size: 12px;
+  }
+
+  .welcome-password-bars {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    width: 84px;
+  }
+
+  .welcome-password-bars span {
+    height: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--line);
+  }
+
+  .welcome-password-bars span.is-on {
+    background: var(--signal);
+  }
+
+  .welcome-submit {
+    width: 100%;
+    margin-top: 2px;
+  }
+
+  .welcome-error {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--danger) 44%, var(--line));
+    border-radius: var(--radius-md);
+    background: var(--danger-bg);
+    color: var(--danger);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .welcome-help {
+    padding: 12px 14px;
+    border-left: 2px solid var(--amber);
+    background: var(--amber-bg);
+    color: var(--ink-2);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .welcome-help strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .welcome-footnote {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 12px;
+    line-height: 1.65;
+  }
+
+  .welcome-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 2px;
+  }
+
+  .welcome-footer button {
+    min-height: 32px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .welcome-checking {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-block: 6px;
+  }
+
+  .welcome-checking span {
+    height: 14px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(
+      90deg,
+      var(--line) 0%,
+      color-mix(in srgb, var(--line) 42%, var(--surface)) 50%,
+      var(--line) 100%
+    );
+    background-size: 220% 100%;
+    animation: welcome-shimmer 1.4s linear infinite;
+  }
+
+  .welcome-checking span:nth-child(2) {
+    width: 72%;
+  }
+
+  .welcome-checking span:nth-child(3) {
+    width: 88%;
+  }
+
+  @keyframes welcome-shimmer {
+    to {
+      background-position: -220% 0;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .welcome-cover {
+      grid-template-columns: 1fr;
+    }
+
+    .welcome-title-panel {
+      min-height: auto;
+      gap: 40px;
+      padding: 32px 24px 28px;
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .welcome-orbit {
+      right: -170px;
+      bottom: -230px;
+      width: 400px;
+    }
+
+    .welcome-copy h1 {
+      max-width: none;
+      font-size: clamp(40px, 10vw, 64px);
+    }
+
+    .welcome-lead {
+      margin-top: 16px;
+      font-size: 14px;
+    }
+
+    .welcome-pillars {
+      display: none;
+    }
+
+    .welcome-form-panel {
+      align-items: start;
+      padding: 24px 20px 48px;
+    }
+
+    .welcome-form-shell {
+      width: min(100%, 500px);
+    }
+  }
+
+  @media (max-width: 480px) {
+    .welcome-title-panel {
+      gap: 30px;
+      padding: 24px 18px 22px;
+    }
+
+    .welcome-brand img {
+      width: 36px;
+      height: 36px;
+    }
+
+    .welcome-copy h1 {
+      font-size: 40px;
+    }
+
+    .welcome-form-panel {
+      padding-inline: 12px;
+    }
+
+    .welcome-form-shell {
+      padding: 22px 18px;
+    }
+  }
+}

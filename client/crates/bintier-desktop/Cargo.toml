@@ -1,0 +1,38 @@
+[package]
+name = "bintier-desktop"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+description = "BinTierControl 桌面端（Tauri 2 外壳，命令层在 bin-ipc）"
+
+# 独立 workspace：Tauri 官方只支持 MSVC 工具链，不能和根 workspace
+# （mingw/GNU）共用一个 lock 与 profile。根 Cargo.toml 里已 exclude 本目录。
+[workspace]
+
+# 产物名就是用户看到的进程名。保持 `BinTierControl.exe`（而不是包名
+# bintier-desktop.exe），任务管理器里才和窗口标题一致。
+[[bin]]
+name = "BinTierControl"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+bin-ipc = { path = "../bin-ipc" }
+bin-config = { path = "../bin-config" }
+bin-instance = { path = "../bin-instance" }
+bin-platform = { path = "../bin-platform" }
+bin-state = { path = "../bin-state" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2", optional = true }
+
+[features]
+default = []
+# 只有 CI 的真实 MSVC 构建启用：ring 的 C/汇编无法在本机 cl 替身链上编译。
+updater = ["dep:tauri-plugin-updater"]

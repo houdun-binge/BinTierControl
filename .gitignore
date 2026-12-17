@@ -1,0 +1,33 @@
+# 运行时数据（数据库、日志、测试进程）
+.runtime/
+
+# 第三方二进制（内核包，按需下载，不入库）
+vendor/*.zip
+vendor/easytier-*/
+
+# Rust
+target/
+target-*/
+*.pdb
+
+# Node
+node_modules/
+dist/
+.vite/
+playwright-report/
+test-results/
+
+# 本地工具与杂项
+.claude/
+/bin/
+/$null
+
+# 环境与密钥
+.env
+.env.local
+*.key
+*.secret
+
+# 系统
+.DS_Store
+Thumbs.db
