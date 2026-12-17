@@ -4,21 +4,41 @@
 
 **基于 EasyTier 2.7.1 的中心化组网控制、运维与桌面接入平台**
 
+把服务器、密钥与组网配置留在中心，让客户端只需登录、进房与组网。
+
 [![Version](https://img.shields.io/badge/version-b1.0.0-2563eb?style=flat-square)](https://github.com/houdun-binge/BinTierControl/releases)
 [![EasyTier](https://img.shields.io/badge/EasyTier-2.7.1-2563eb?style=flat-square)](https://github.com/EasyTier/EasyTier)
 [![Desktop](https://img.shields.io/badge/desktop-Windows%2010%20%7C%2011-0078d4?style=flat-square&logo=windows11&logoColor=white)](#版本与兼容性)
-[![License](https://img.shields.io/badge/license-Apache--2.0-475569?style=flat-square)](https://github.com/houdun-binge/BinTierControl/blob/master/LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-stable-ce422b?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18%20%2F%2019-149eca?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-475569?style=flat-square)](https://github.com/houdun-binge/BinTierControl/blob/master/LICENSE)
 
-集中管理用户等级、房间、EasyTier 服务器节点与服务器组；客户端无需手填服务器、密钥或 peer 配置。
-
-[快速开始](#快速开始) · [界面预览](#界面预览) · [核心能力](#核心能力) · [一键部署](#linux-服务端一键部署) · [Wiki](https://github.com/houdun-binge/BinTierControl/wiki) · [问题反馈](https://github.com/houdun-binge/BinTierControl/issues)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [界面预览](#界面预览) · [系统架构](#系统架构) · [一键部署](#linux-服务端一键部署) · [Wiki](https://github.com/houdun-binge/BinTierControl/wiki) · [Issues](https://github.com/houdun-binge/BinTierControl/issues)
 
 </div>
 
 ---
+
+> [!IMPORTANT]
+> **自行编译客户端必读：`BINTIER_CENTER_SERVER`**
+>
+> 编译 BinTierControl 客户端前，必须通过环境变量 `BINTIER_CENTER_SERVER` 填写**中心服务器地址**——中心业务控制面 `control-api` 的 HTTP(S) API 入口，格式为 `http(s)://host[:port]`：
+>
+> - **生产环境**：填写客户端可访问的 HTTPS 域名，例如 `https://center.example.com`；
+> - **直连部署**：可填写 `http://<服务器IP>:18080`，并限制端口暴露范围；
+> - **本地开发**：仅当中心与客户端同机时才可填 `http://127.0.0.1:18080`，**不要**在分发给其他机器的客户端中保留该回环地址；
+> - **不要填**：`udp://...:22020`（EasyTier 配置服务地址）或 EasyTier 服务器节点地址；不能带 `/api` 等路径、查询参数、`#` 片段或令牌；
+> - **编译期绑定**：地址写入客户端二进制，运行时不可修改，界面中也没有更换中心的入口；更换中心地址必须重新编译客户端；
+> - **失败行为**：未设置或格式非法时，客户端编译直接失败。`cargo test --workspace` 与 Tauri 桌面壳编译都会校验该变量。
+
+---
+
+## 本页导航
+
+| 快速了解 | 使用与部署 | 开发与参考 |
+| --- | --- | --- |
+| [项目简介](#项目简介) · [界面预览](#界面预览) · [核心能力](#核心能力) · [版本与兼容性](#版本与兼容性) | [快速开始](#快速开始) · [Linux 服务端一键部署](#linux-服务端一键部署) · [最小可用组网流程](#最小可用组网流程) · [安全与隐私边界](#安全与隐私边界) | [系统架构](#系统架构) · [构建与测试](#构建与测试) · [已知边界](#已知边界) · [文档导航](#文档导航) · [参与与许可](#参与与许可) |
 
 ## 项目简介
 
@@ -28,13 +48,13 @@
 
 ### 设计原则
 
-- **中心统一配置**：服务器组、网段、入口与网络密钥由中心生成和下发，客户端不提供手动服务器、对等入口或公网节点扫描；
-- **最小暴露面**：服务器地址、网络密钥、peer URL、`machine_id`、令牌与 cookie 不进入客户端展示、通知、普通错误、日志、指标或审计；
-- **节点通过服务器组使用**：EasyTier 服务器节点不能由客户端单独选择，管理员通过服务器组将多个节点动态绑定到房间；
-- **严格内核准入**：桌面端与节点准入统一固定为 EasyTier **2.7.1**，其他版本一律拒绝；
-- **可运维与可审计**：会话持久化、SSE 实时更新与轮询降级、限流、审计保留与脱敏导出、备份恢复与令牌轮换均内建在项目中。
-
----
+| 原则 | 含义 |
+| --- | --- |
+| **中心统一配置** | 服务器组、网段、入口与网络密钥由中心生成和下发，客户端不提供手动服务器、对等入口或公网节点扫描 |
+| **最小暴露面** | 服务器地址、网络密钥、peer URL、`machine_id`、令牌与 cookie 不进入客户端展示、通知、普通错误、日志、指标或审计 |
+| **节点通过服务器组使用** | EasyTier 服务器节点不能由客户端单独选择，管理员通过服务器组将多个节点动态绑定到房间 |
+| **严格内核准入** | 桌面端与节点准入统一固定为 EasyTier **2.7.1**，其他版本一律拒绝 |
+| **可运维与可审计** | 会话持久化、SSE 实时更新与轮询降级、限流、审计脱敏导出、备份恢复与令牌轮换均内建 |
 
 ## 界面预览
 
@@ -54,7 +74,7 @@
 | **在线成员**：按成员、账号、房间、系统或版本筛选，不展示虚拟地址 | **房间详情**：成员、固定地址、邀请码与只读管理边界 |
 | **用户与等级** | **审计日志** |
 | ![用户与等级](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/admin-users.png) | ![审计日志](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/admin-audit.png) |
-| **用户**：账号状态、限时等级、房间上限、重置密码与会话管理 | **审计**：按时间、动作与操作者筛选，支持脱敏 CSV/JSONL 导出 |
+| **用户**：账号状态、限时等级、房间上限、重置密码与会话管理 | **审计**：按时间、动作与操作者筛选，支持脱敏 CSV / JSONL 导出 |
 
 ### 桌面客户端
 
@@ -68,20 +88,18 @@
 
 更多页面说明与操作步骤见 [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南)、[客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南) 与 [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始)。
 
----
-
 ## 核心能力
 
 | 领域 | 能力 |
 | --- | --- |
-| 账号与会话 | 中心注册/登录、Argon2 密码哈希、共享 SQLite 限流、持久化会话、记住登录、单会话/全部会话下线、账号禁用与启用 |
+| 账号与会话 | 中心注册 / 登录、Argon2 密码哈希、共享 SQLite 限流、持久化会话、记住登录、单会话 / 全部会话下线、账号禁用与启用 |
 | 房间 | 创建、加入、退出、重命名、删除、网络密钥轮换、一次性邀请码、审批、失败重试、历史与诊断 |
 | 服务器组 | 登记并验证 EasyTier 2.7.1 服务器节点，组成服务器组；成员或启停变化立即刷新绑定房间，下一次配置同步或重连生效 |
 | 用户等级 | 内置「普通 / Plus / Pro」及自定义等级；支持房间上限、单房成员上限、可用服务器组范围、限时等级到期自动回退 |
-| 成员管理 | 系统/版本/最后在线/房主备注、固定虚拟 IP 校验与冲突处理、回收与脱敏审计 |
+| 成员管理 | 系统 / 版本 / 最后在线 / 房主备注、固定虚拟 IP 校验与冲突处理、回收与脱敏审计 |
 | 强制下线 | 吊销中心会话、关闭 SSE，并阻断官方配置服务在重新登录前的自动重连；普通 P2P 数据面的边界见下文 |
 | 受管中继数据面 | `relay-gateway` 按房间计量、令牌桶限速、周期流量额度与超额阻断；默认关闭，需完成部署验证后开启 |
-| 可观测性 | `x-request-id`、脱敏访问日志、健康/就绪探针、令牌保护 `/metrics`、审计 180 天分批清理与脱敏导出 |
+| 可观测性 | `x-request-id`、脱敏访问日志、健康 / 就绪探针、令牌保护 `/metrics`、审计 180 天分批清理与脱敏导出 |
 | 实时更新 | 客户端订阅 `/api/client/events` SSE，断线退避并保留轮询降级；服务端跨实例转发会话撤销与变更提示 |
 | 部署运维 | SQLite `VACUUM INTO` 在线备份、停机恢复、多实例共享 SQLite、主备网关租约与运维脚本 |
 
@@ -93,8 +111,6 @@
 - 控制面在登记、变更端点或重新启用服务器节点前，使用受控探针验证对端内核版本，仅精确 **2.7.1** 可通过；
 - 桌面客户端当前支持 **Windows 10/11**；管理中心、控制面与中继网关可在支持 Rust、Node.js 与 SQLite 的环境运行；
 - 应用更新源默认留空，未配置真实更新源时不会访问旧发布渠道。
-
----
 
 ## 系统架构
 
@@ -136,8 +152,6 @@
 | 桌面客户端 | `client/` | Tauri 2 桌面壳、React UI、登录门禁、按需提权与 Wintun 组网 |
 | 运维脚本 | `scripts/` | Linux 安装、数据库备份恢复、真实进程验收与 SSE 降级代理 |
 | 文档 | `wiki/` | 使用、部署、安全与测试手册 |
-
----
 
 ## 快速开始
 
@@ -208,7 +222,10 @@ npm run dev
 
 ### 6. 构建并启动桌面客户端
 
-客户端中心地址在编译期绑定，必须设置 `BINTIER_CENTER_SERVER`：
+> [!WARNING]
+> 编译 BinTierControl 客户端前必须设置中心服务器地址 `BINTIER_CENTER_SERVER`。它是中心业务控制面 `control-api` 的 HTTP(S) API 入口，格式为 `http(s)://host[:port]`（例如生产环境 `https://center.example.com`，直连 `http://<服务器IP>:18080`），不能带 `/api` 等路径、查询参数、片段或令牌，也不是 `udp://...:22020` 的 EasyTier 配置服务地址或 EasyTier 服务器节点地址。该地址会在编译期写入客户端二进制，运行时无法修改，界面中也没有更换中心的入口；更换中心地址必须重新编译客户端。未设置或格式非法时，客户端编译会直接失败。
+>
+> 下文示例中的 `http://127.0.0.1:18080` **仅适用于中心、管理台与客户端都在本机运行的本地开发**。实际构建请替换为客户端所在机器能够访问到的真实中心服务器地址（生产环境为对外 HTTPS 域名）。
 
 ```powershell
 cd client\ui
@@ -216,16 +233,16 @@ npm ci
 npm run build
 
 cd ..
+# 本地开发示例；实际构建请替换为客户端可访问的真实中心服务器地址，例如 "https://center.example.com"
 $env:BINTIER_CENTER_SERVER = "http://127.0.0.1:18080"
 cargo test --workspace
 
 cd crates\bintier-desktop
+# 在新终端编译桌面壳时同样需要先设置 BINTIER_CENTER_SERVER；同一终端会沿用上面的值
 cargo +stable-x86_64-pc-windows-msvc build --release --features updater
 ```
 
 构建产物为 `client\crates\bintier-desktop\target\release\BinTierControl.exe`。首次进入已加入房间时按需请求一次管理员授权，无需以管理员身份重启客户端；关闭窗口默认最小化到托盘，只有「退出应用」会停止内核并退出。
-
----
 
 ## Linux 服务端一键部署
 
@@ -246,9 +263,10 @@ sudo bash /tmp/install-easytier-2.7.1-linux.sh --accelerated
 - 已克隆仓库时可执行 `sudo bash scripts/install-easytier-2.7.1-linux.sh --accelerated`；
 - 缺少 `unzip`、`sha256sum` 或下载工具时，脚本会通过现有包管理器自动补齐。
 
-### 无交互与离线安装
+<details>
+<summary><b>无交互、离线安装与常用选项</b>（点击展开）</summary>
 
-非交互安装通过环境变量提供密钥，避免写入命令历史：
+非交互环境通过环境变量提供网络密钥，避免写入命令历史：
 
 ```bash
 read -rsp "EasyTier 网络密钥: " EASYTIER_NETWORK_SECRET; echo
@@ -260,7 +278,7 @@ sudo --preserve-env=EASYTIER_NETWORK_SECRET \
 unset EASYTIER_NETWORK_SECRET
 ```
 
-离线安装使用匹配当前架构的官方 ZIP（示例为 `x86_64`）：
+离线安装（示例为 `x86_64`，请使用与当前架构匹配的官方 ZIP）：
 
 ```bash
 sudo bash /tmp/install-easytier-2.7.1-linux.sh \
@@ -268,49 +286,54 @@ sudo bash /tmp/install-easytier-2.7.1-linux.sh \
   --package /tmp/easytier-linux-x86_64-v2.7.1.zip
 ```
 
-### 常用选项与安装后检查
+| 选项 | 说明 |
+| --- | --- |
+| `--instance NAME` | systemd 实例名，默认 `default` |
+| `--package FILE` | 使用本地官方 ZIP，仍执行内置 SHA-256 校验 |
+| `--url URL` | 从自定义镜像获取官方 ZIP，仍执行内置 SHA-256 校验 |
+| `--accelerated` | 加速镜像下载，失败或校验不符时回退官方直连 |
+| `--network-name` / `--network-secret` | 全新安装的网络身份；建议交互输入或通过 `EASYTIER_NETWORK_SECRET` 提供 |
+| `--peer URI` | 为全新配置添加初始 peer，可重复指定 |
+| `--with-tun` | 全新配置启用 TUN / DHCP；默认 `no_tun=true`（中继服务端模式） |
+| `--dry-run` | 只检查环境并输出计划，不修改系统 |
 
-- `--instance NAME`：systemd 实例名，默认 `default`；
-- `--peer URI`：为全新配置添加初始 peer，可重复指定；
-- `--with-tun`：全新配置启用 TUN/DHCP；默认 `no_tun=true`，作为不创建 TUN 的中继服务端运行；
-- `--dry-run`：只检查环境并输出计划，不修改系统；
-- 已存在 `/opt/easytier/config/<instance>.conf` 时重跑脚本即可升级，保留已有配置并自动迁移 `foreign_network_whitelist` 为 `relay_network_whitelist`；
-- 安装失败自动回滚；配置权限 `0600`，默认监听 `11010/tcp+udp`、`11011`、`11012`，`easytier-cli` RPC 仅监听 `127.0.0.1:15888`；
-- 支持 `x86_64`、`aarch64`、`armv7hf`、`armv7`、`loongarch64`、`riscv64`、`ppc64le`、`mips`、`mipsel`。
+安装后检查与接入中心：
 
 ```bash
 sudo systemctl status easytier@default.service --no-pager
 sudo journalctl -u easytier@default.service -n 100 --no-pager
 ```
 
-确认服务正常后，在管理中心「节点」页登记 `tcp://<服务器IP>:11010`。控制面会验证对端内核精确为 `2.7.1`，节点加入服务器组后才能被房间使用。完整参数与回滚说明见 [scripts/README.md](https://github.com/houdun-binge/BinTierControl/blob/master/scripts/README.md) 与 [部署与运维](https://github.com/houdun-binge/BinTierControl/wiki/部署与运维)。
+1. 仅向需要访问的来源放通节点入口（至少 `11010/tcp+udp`；按需放通 `11011` / `11012`），不要公开回环 RPC 端口 `15888`；
+2. 在管理中心「节点」页登记 `tcp://<服务器IP>:11010` 或实际使用的其他入口；
+3. 控制面通过 2.7.1 受控探针校验通过后保存节点；
+4. 将节点加入服务器组后，房间才能使用该节点，客户端不能单独选择某个节点。
 
----
+</details>
 
 ## 最小可用组网流程
 
-1. 管理员登录管理中心，在「节点」页登记 EasyTier 2.7.1 服务器节点；
-2. 在「服务器组」创建组（例如“华南节点”）并加入节点；
-3. 在「全局」选择 `P2P 优先` 或 `强制中继`（后者需要启用并验证受管中继网关）；
-4. 在「用户」确认默认「普通」等级、限时等级、房间上限与可用服务器组范围；
-5. 用户在桌面客户端登录，选择服务器组创建房间；
-6. 房主创建一次性邀请码并设置有效期、次数与是否需确认；
-7. 受邀用户兑换邀请码，审批通过后在房间点击「进入房间」，按需完成 UAC 授权并启动 TUN；
-8. 在房间页与成员面板查看组网状态、在线成员、系统、EasyTier 版本与固定虚拟 IP。
-
-服务器组只保存节点集合，房间保存服务器组引用；组成员新增、移除、启停或端点变更后，绑定房间立即刷新意图，并在下一次配置同步或重连时使用最新全部启用节点。
-
----
+```text
+管理员登记 EasyTier 2.7.1 节点
+        ↓
+创建服务器组并加入节点
+        ↓
+配置全局组网模式与用户等级
+        ↓
+用户登录桌面客户端，选择服务器组创建房间
+        ↓
+生成邀请码，受邀用户兑换并等待审批
+        ↓
+点击“进入房间”，UAC 授权后启动 TUN 内核
+        ↓
+验证在线成员、连接状态、固定虚拟 IP 与流量统计
+```
 
 ## 安全与隐私边界
 
-以下规则同时约束界面、API、通知、错误、日志、指标、审计与管理端：
-
-- 只使用中心下发或中心托管的服务器与配置，不提供手动服务器/对等入口、公网节点扫描、内置聊天或文件传输；
-- 客户端界面、列表、通知、错误、诊断与普通 API 响应不显示服务器地址、网络密钥、peer URL、真实 `machine_id`、令牌或 cookie；
-- 管理员「节点」页是唯一允许回显 EasyTier 服务器节点接入端点的展示位置；服务器组视图、客户端、审计、日志与指标不返回端点；
-- 只读共享不显示虚拟 IP、实时流量、连接详情与房主备注；
-- 待确认申请不显示成员/地址、不分配配置、不计入成员数；
+- 客户端始终不展示服务器地址、接入端点、网络密钥、peer URL、`machine_id`、令牌或 cookie；
+- 服务器节点仅通过管理员节点页回显，且节点只能经服务器组参与组网；
+- 待确认申请不显示成员 / 地址、不分配配置、不计入成员数；
 - 当前设备不能移除或封禁，不能下线自己的当前会话；
 - 登录门禁不可绕过，主界面在会话校验通过前不会挂载；
 - 邀请码明文只在创建响应中出现一次，数据库只保存哈希；
@@ -318,8 +341,6 @@ sudo journalctl -u easytier@default.service -n 100 --no-pager
 - 用户禁用是中心侧本地状态；强制下线覆盖中心会话与 SSE，普通 P2P 数据面连接的即时断流取决于是否部署并验证了受管路径。
 
 详细威胁与隐私说明见 [安全与隐私](https://github.com/houdun-binge/BinTierControl/wiki/安全与隐私)、[client/SECURITY.md](https://github.com/houdun-binge/BinTierControl/blob/master/client/SECURITY.md) 与 [client/PRIVACY.md](https://github.com/houdun-binge/BinTierControl/blob/master/client/PRIVACY.md)。
-
----
 
 ## 构建与测试
 
@@ -345,6 +366,9 @@ npm run test:e2e
 
 ### 桌面客户端
 
+> [!IMPORTANT]
+> `cargo test --workspace` 与桌面壳编译都需要 `BINTIER_CENTER_SERVER`，请将其替换为客户端可访问的真实中心服务器地址；`http://127.0.0.1:18080` 仅用于本机开发。该地址在编译期绑定，运行时不可修改，更换中心必须重新编译。
+
 ```powershell
 cd client\ui
 npm ci
@@ -352,6 +376,7 @@ npm run build
 npm run test:e2e
 
 cd ..
+# 本地开发示例；实际构建请替换为真实中心服务器地址
 $env:BINTIER_CENTER_SERVER = "http://127.0.0.1:18080"
 cargo test --workspace
 ```
@@ -360,6 +385,8 @@ cargo test --workspace
 
 ```powershell
 cd client\crates\bintier-desktop
+# 新终端需重新设置 BINTIER_CENTER_SERVER；示例地址仅用于本机开发
+$env:BINTIER_CENTER_SERVER = "http://127.0.0.1:18080"
 cargo +stable-x86_64-pc-windows-msvc test --features updater
 cargo +stable-x86_64-pc-windows-msvc check --release --features updater
 ```
@@ -377,8 +404,6 @@ node scripts/e2e-relay-load.mjs
 
 真实 TUN 受管中继脚本需要 Windows 管理员权限。测试命令细节、最新基线与边界见 [开发与测试](https://github.com/houdun-binge/BinTierControl/wiki/开发与测试) 与 [scripts/README.md](https://github.com/houdun-binge/BinTierControl/blob/master/scripts/README.md)。
 
----
-
 ## 已知边界
 
 - **跨主机 TUN 吞吐未验证**：单客户端真实 Tauri + Wintun + 公网 2.7.1 节点已验证；双受控 TUN 主机跨机吞吐、多机房时延与多节点故障切换仍需独立环境验收；
@@ -391,23 +416,21 @@ node scripts/e2e-relay-load.mjs
 
 完整状态以 [常见问题](https://github.com/houdun-binge/BinTierControl/wiki/常见问题) 为准。
 
----
-
 ## 文档导航
 
-### GitHub Wiki
-
-- [Wiki 首页](https://github.com/houdun-binge/BinTierControl/wiki)
-- [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始)
-- [系统架构](https://github.com/houdun-binge/BinTierControl/wiki/系统架构)
-- [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南)
-- [客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南)
-- [服务器节点与服务器组](https://github.com/houdun-binge/BinTierControl/wiki/服务器节点与服务器组)
-- [用户等级与配额](https://github.com/houdun-binge/BinTierControl/wiki/用户等级与配额)
-- [部署与运维](https://github.com/houdun-binge/BinTierControl/wiki/部署与运维)
-- [安全与隐私](https://github.com/houdun-binge/BinTierControl/wiki/安全与隐私)
-- [开发与测试](https://github.com/houdun-binge/BinTierControl/wiki/开发与测试)
-- [常见问题](https://github.com/houdun-binge/BinTierControl/wiki/常见问题)
+| GitHub Wiki 页面 | 内容概要 |
+| --- | --- |
+| [Wiki 首页](https://github.com/houdun-binge/BinTierControl/wiki) | 文档地图与按角色找文档 |
+| [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始) | 从零启动系统并完成第一次组网 |
+| [系统架构](https://github.com/houdun-binge/BinTierControl/wiki/系统架构) | 组件、端口、数据表、权限与受管中继 |
+| [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南) | 七个导航逐页操作说明 |
+| [客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南) | 登录、房间、邀请、成员、共享与设置 |
+| [服务器节点与服务器组](https://github.com/houdun-binge/BinTierControl/wiki/服务器节点与服务器组) | 2.7.1 节点准入、受控探针与动态绑定 |
+| [用户等级与配额](https://github.com/houdun-binge/BinTierControl/wiki/用户等级与配额) | 内置 / 自定义等级、限时到期与权益计算 |
+| [部署与运维](https://github.com/houdun-binge/BinTierControl/wiki/部署与运维) | TLS、环境变量、备份恢复、令牌轮换与受管中继 |
+| [安全与隐私](https://github.com/houdun-binge/BinTierControl/wiki/安全与隐私) | 产品红线、可见性矩阵与威胁模型 |
+| [开发与测试](https://github.com/houdun-binge/BinTierControl/wiki/开发与测试) | 构建命令、测试矩阵、CI 与验收边界 |
+| [常见问题](https://github.com/houdun-binge/BinTierControl/wiki/常见问题) | 42 条高频问题速查 |
 
 ### 仓库内文档
 
@@ -415,8 +438,6 @@ node scripts/e2e-relay-load.mjs
 - [客户端安全说明](https://github.com/houdun-binge/BinTierControl/blob/master/client/SECURITY.md)
 - [客户端隐私说明](https://github.com/houdun-binge/BinTierControl/blob/master/client/PRIVACY.md)
 - [第三方组件声明](https://github.com/houdun-binge/BinTierControl/blob/master/client/THIRD-PARTY-NOTICES.md)
-
----
 
 ## 参与与许可
 
