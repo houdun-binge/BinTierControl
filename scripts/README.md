@@ -64,7 +64,7 @@ node --test scripts/center-db-backup.test.mjs
 - `--every <秒>` 启动前台调度循环（1..604800 秒），启动后立即执行一轮，每轮结束后等待该间隔；单轮失败记录 `FAIL scheduled_backup` 后继续，`SIGINT` / `SIGTERM` 等待当前轮完成再退出。`--every` 不能与固定文件名 `--out` 同用，需要指定目录时使用 `--out-dir`；常驻进程由外部服务管理器负责拉起和重启。
 - `restore` 必须显式传 `--yes`，先校验快照 `.sha256`（若存在）与完整性；目标库存在时先生成 `<目标库>.pre-restore-<时间>.bak` 回滚快照，再移走旧 `-wal` / `-shm` 并替换，恢复后再执行完整性检查。若当前库无法在线快照则原样复制为 `.raw` 及其 sidecar。
 - 恢复前必须停止 `easytier-web`、`control-api` 与 `relay-gateway`；脚本不负责跨主机复制或异地存储，也不能在进程持续写入时安全热恢复。运行产物只留在 `.runtime/`，不得复制到文档。
-- 定时备份示例：由服务管理器持续运行 `node scripts/center-db-backup.mjs backup --every 86400 --keep 14`；Windows 任务计划程序每日执行 `node D:\WorkCode\BinTierControl\scripts\center-db-backup.mjs backup --keep 14`；Linux cron 可用 `0 3 * * * cd /srv/BinTierControl && node scripts/center-db-backup.mjs backup --keep 14`。
+- 定时备份示例：由服务管理器持续运行 `node scripts/center-db-backup.mjs backup --every 86400 --keep 14`；Windows 任务计划程序请填写实际仓库路径，例如 `node C:\path\to\BinTierControl\scripts\center-db-backup.mjs backup --keep 14`；Linux cron 可用 `0 3 * * * cd /srv/BinTierControl && node scripts/center-db-backup.mjs backup --keep 14`。
 
 ## `e2e-production.mjs`
 
