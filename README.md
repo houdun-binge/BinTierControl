@@ -34,6 +34,8 @@ BinTierControl 由控制面、受管中继网关、管理中心与 Windows 桌�
 | **设置**：版本、运行组件、主题、启动行为、诊断与账号安全 | **用户与等级**：账号状态、限时等级、房间上限与会话管理 |
 | ![通知中心](wiki/images/client-notifications.png) | ![房间详情](wiki/images/admin-room-detail.png) |
 | **通知中心**：申请、同步失败、会话与连接状态提醒 | **房间详情**：成员、固定地址、邀请码与只读管理边界 |
+| ![管理台登录](wiki/images/admin-login.png) | ![审计日志](wiki/images/admin-audit.png) |
+| **管理台登录**：管理员账号登录与敏感凭据保护 | **审计**：按时间、动作和操作者筛选，支持脱敏导出 |
 
 更多截图与页面说明见 Wiki 的 [快速开始](wiki/快速开始.md)、[客户端使用指南](wiki/客户端使用指南.md) 与 [管理台使用指南](wiki/管理台使用指南.md)。
 
