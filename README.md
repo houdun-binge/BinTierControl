@@ -161,6 +161,8 @@ vendor\easytier-2.7.1-win64\easytier-windows-x86_64\easytier-core.exe
 vendor\easytier-2.7.1-win64\easytier-windows-x86_64\easytier-cli.exe
 ```
 
+以上步骤用于本地 Windows 开发。生产环境的 Linux 服务器节点可直接使用下文的[一键部署 EasyTier 2.7.1 Linux 服务端](#一键部署-easytier-271-linux-服务端)。
+
 ### 3. 启动官方中心 `easytier-web`
 
 打开第一个 PowerShell 终端：
@@ -501,6 +503,70 @@ cargo run
 | --- | --- |
 | `BINTIER_CENTER_SERVER` | **必填**。中心 API 的 `http(s)://host[:port]`，不能含路径、查询参数或令牌；未设置时客户端编译直接失败 |
 | `BINTIER_ACCEPTANCE_HOME` | 仅验收构建使用。把隔离数据目录编译进普通权限主进程与提权助手；正式构建无需设置 |
+
+---
+
+## 一键部署 EasyTier 2.7.1 Linux 服务端
+
+`scripts/install-easytier-2.7.1-linux.sh` 用于在 systemd Linux 服务器上安装或升级 EasyTier 2.7.1 服务端节点。脚本自动识别架构、下载官方 Release、按内置官方 SHA-256 校验并创建 `easytier@<instance>.service`；不配置或启动 `easytier-web`，也不修改防火墙或云安全组。
+
+### 一键安装
+
+无需克隆仓库，在 Linux 服务器直接执行：
+
+```bash
+curl -fsSL https://gitee.com/Ru_Liu/bin-tier-control/raw/master/scripts/install-easytier-2.7.1-linux.sh \
+  -o /tmp/install-easytier-2.7.1-linux.sh && \
+sudo bash /tmp/install-easytier-2.7.1-linux.sh --accelerated
+```
+
+- 全新安装会交互询问 EasyTier 网络名与网络密钥，密钥输入时不回显；
+- `--accelerated` 通过加速镜像下载官方 GitHub Release，镜像不可用或 SHA-256 不符时自动回退官方直连，不会跳过校验；
+- 已克隆仓库时也可直接运行 `sudo bash scripts/install-easytier-2.7.1-linux.sh --accelerated`；
+- 缺少 `unzip`、`sha256sum` 或下载工具时，脚本会通过现有包管理器自动补齐。
+
+### 无交互、离线与升级
+
+非交互安装时不要把密钥放入命令历史，使用环境变量：
+
+```bash
+read -rsp "EasyTier 网络密钥: " EASYTIER_NETWORK_SECRET; echo
+export EASYTIER_NETWORK_SECRET
+sudo --preserve-env=EASYTIER_NETWORK_SECRET \
+  bash /tmp/install-easytier-2.7.1-linux.sh \
+  --network-name bintier-server \
+  --accelerated
+unset EASYTIER_NETWORK_SECRET
+```
+
+离线安装使用与当前架构匹配的官方 ZIP（示例为 `x86_64`）；在终端中执行时脚本会继续询问网络密钥：
+
+```bash
+sudo bash /tmp/install-easytier-2.7.1-linux.sh \
+  --network-name bintier-server \
+  --package /tmp/easytier-linux-x86_64-v2.7.1.zip
+```
+
+常用行为与选项：
+
+- 已存在 `/opt/easytier/config/<instance>.conf` 时直接重跑脚本即可升级，保留现有配置并自动将 2.6.x 的 `foreign_network_whitelist` 迁移为 2.7.1 的 `relay_network_whitelist`；
+- `--dry-run`：只检查环境并输出计划，不修改系统（全新安装需同时提供网络名与密钥）；
+- `--instance NAME`：systemd 实例名，默认 `default`；可部署多实例；
+- `--peer URI`：为全新配置添加初始 peer，可重复指定；
+- `--with-tun`：全新配置启用 TUN/DHCP；默认 `no_tun=true`，作为不创建 TUN 的中继服务端运行；
+- `--url URL`：从自定义镜像获取官方 ZIP，仍按内置官方 SHA-256 校验；
+- 支持 `x86_64`、`aarch64`、`armv7hf`、`armv7`、`loongarch64`、`riscv64`、`ppc64le`、`mips`、`mipsel`。
+
+### 安装后检查与接入
+
+脚本默认生成并启动 `easytier@default.service`，配置文件为 `/opt/easytier/config/default.conf`（权限 `0600`），默认监听 `11010/tcp+udp`、`11011`、`11012`，`easytier-cli` RPC 仅监听 `127.0.0.1:15888`。请在防火墙或云安全组中仅按需放通节点入口（至少 `11010/tcp+udp`），不要公开 RPC 端口。
+
+```bash
+sudo systemctl status easytier@default.service --no-pager
+sudo journalctl -u easytier@default.service -n 100 --no-pager
+```
+
+确认服务正常后，在管理中心「节点」页登记 `tcp://<服务器IP>:11010`（或实际使用的其他入口）。控制面会验证对端内核精确为 `2.7.1`；节点还必须加入服务器组后才能被房间使用。完整参数、回滚说明与架构支持见 [scripts/README.md](scripts/README.md) 与 [Wiki：部署与运维](wiki/部署与运维.md)。
 
 ---
 
