@@ -137,6 +137,5 @@ cargo +stable-x86_64-pc-windows-msvc check --release --features updater
 - [客户端使用指南](../wiki/客户端使用指南.md)
 - [安全与隐私](../wiki/安全与隐私.md)
 - [开发与测试](../wiki/开发与测试.md)
-- [真实 Tauri 全链路验收清单](../docs/真实Tauri全链路验收清单.md)
 - [安全策略](SECURITY.md)
 - [隐私说明](PRIVACY.md)

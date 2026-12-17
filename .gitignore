@@ -22,6 +22,9 @@ test-results/
 /bin/
 /$null
 
+# 内部设计稿与开发交接文档（仅本地保留，不入库）
+/docs/
+
 # 环境与密钥
 .env
 .env.local
