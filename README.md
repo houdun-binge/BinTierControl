@@ -15,6 +15,8 @@
 [![React](https://img.shields.io/badge/React-18%20%2F%2019-149eca?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-475569?style=flat-square)](https://github.com/houdun-binge/BinTierControl/blob/master/LICENSE)
 
+**在线体验：** [打开 BinTierControl 后台管理演示站 →](https://bintiercontrol.wenwu.me/)
+
 [快速开始](#快速开始) · [核心能力](#核心能力) · [界面预览](#界面预览) · [系统架构](#系统架构) · [一键部署](#linux-服务端一键部署) · [Wiki](https://github.com/houdun-binge/BinTierControl/wiki) · [Issues](https://github.com/houdun-binge/BinTierControl/issues)
 
 </div>
