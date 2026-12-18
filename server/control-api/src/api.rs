@@ -2840,16 +2840,16 @@ async fn admin_set_server_group_nodes(
 /// 由官方 easytier-web 的 central reconciler 依据更新后的 `networks` 重新发布。
 pub(crate) async fn sync_changed_room_configs(st: &AppState, changed: &[(i64, String)]) {
     for (user_id, network_id) in changed {
+        let mut friends = Vec::new();
         if let Ok(targets) = st.social.network_share_targets(network_id).await {
             if !targets.is_empty() {
                 for e in st.social.sync(&st.web, &targets).await {
                     tracing::warn!("服务器组变更后同步好友共享失败：{e}");
                 }
-                let friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
-                st.events.publish_many(&friends, EventKind::Rooms);
+                friends = targets.iter().map(|t| t.friend_user_id).collect();
             }
         }
-        st.events.publish(*user_id, EventKind::Rooms);
+        publish_room_changed(st, *user_id, network_id, &friends).await;
     }
 }
 
@@ -3364,6 +3364,56 @@ async fn online_devices(st: &AppState) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// 把 `rooms` 变更事件广播给房间全部相关成员（房主、共享成员及额外指定用户）。
+async fn publish_room_changed(
+    st: &AppState,
+    owner_user_id: i64,
+    network_id: &str,
+    extra: &[i64],
+) {
+    let mut audience = vec![owner_user_id];
+    match st
+        .social
+        .room_participant_user_ids(owner_user_id, network_id)
+        .await
+    {
+        Ok(ids) => audience.extend(ids),
+        Err(e) => tracing::warn!("查询房间通知对象失败：{e}"),
+    }
+    audience.extend_from_slice(extra);
+    audience.sort_unstable();
+    audience.dedup();
+    st.events.publish_many(&audience, EventKind::Rooms);
+}
+
+/// 对比两次在线设备集合，返回发生变化的设备。
+pub(crate) fn changed_online_machines(
+    before: &std::collections::HashSet<String>,
+    after: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut changed: Vec<String> = before.symmetric_difference(after).cloned().collect();
+    changed.sort_unstable();
+    changed
+}
+
+/// 官方会话集合变化后，只向展示口径包含这些设备的房间广播 `rooms`。
+pub(crate) async fn publish_presence_changes(
+    st: &AppState,
+    before: &std::collections::HashSet<String>,
+    after: &std::collections::HashSet<String>,
+) {
+    for machine_id in changed_online_machines(before, after) {
+        match st.social.rooms_watching_machine(&machine_id).await {
+            Ok(rooms) => {
+                for (owner_user_id, network_id) in rooms {
+                    publish_room_changed(st, owner_user_id, &network_id, &[]).await;
+                }
+            }
+            Err(e) => tracing::warn!("查询设备相关房间失败：{e}"),
+        }
+    }
+}
+
 async fn networks(
     State(st): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -3831,12 +3881,22 @@ async fn delete_network(
     {
         tracing::warn!("删除房间后清理受管策略失败：{e}");
     }
+    let audience = st
+        .social
+        .room_participant_user_ids(s.user_id, &id)
+        .await
+        .unwrap_or_default();
     // 房间删除后清掉所有好友共享实例，避免好友设备上留下已删除房间。
     if let Ok(targets) = st.social.revoke_network(&id).await {
         for e in st.social.sync(&st.web, &targets).await {
             tracing::warn!("删除房间后清理好友共享失败：{e}");
         }
     }
+    let mut room_audience = audience;
+    room_audience.push(s.user_id);
+    room_audience.sort_unstable();
+    room_audience.dedup();
+    st.events.publish_many(&room_audience, EventKind::Rooms);
     st.audit
         .log(s.user_id, &s.username, "network.delete", Some(&id), None, "ok")
         .await;
@@ -4084,6 +4144,7 @@ async fn add_members(
         .await;
     let _ = v;
     refresh_room_after_member_change(&st, owner, &id).await;
+    publish_room_changed(&st, owner, &id, &[]).await;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -4228,7 +4289,7 @@ async fn update_member(
     if fixed_ip.is_some() {
         refresh_room_after_member_change(&st, owner, &id).await;
     }
-    st.events.publish(owner, EventKind::Rooms);
+    publish_room_changed(&st, owner, &id, &[]).await;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -4269,7 +4330,7 @@ async fn remove_member(
         .await;
     let _ = v;
     refresh_room_after_member_change(&st, owner, &id).await;
-    st.events.publish(owner, EventKind::Rooms);
+    publish_room_changed(&st, owner, &id, &[]).await;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -4449,7 +4510,7 @@ async fn client_networks(
         .await
         .map_err(ApiError::from)?;
     st.server_groups
-        .attach_room_groups(&mut v, Some(s.user_id))
+        .attach_client_room_groups(&mut v, s.user_id, machine_id)
         .await
         .map_err(ApiError::from)?;
     Ok(Json(v))
@@ -4769,7 +4830,8 @@ async fn client_room_rename(
     }
     let display_name = normalized_room_display_name(&req.display_name)?;
     // 管理员在客户端里同样只能管理自己创建的房间。
-    st.central
+    let owner = st
+        .central
         .network_owner(Some(s.user_id), &id)
         .await
         .map_err(ApiError::from)?;
@@ -4808,10 +4870,15 @@ async fn client_room_rename(
         .client_room(s.user_id, &id, machine_id, &online)
         .await
         .map_err(ApiError::from)?;
-    st.server_groups
-        .attach_room_group(&mut room, s.user_id)
+    st.social
+        .decorate_room_member_counts(s.user_id, &id, &mut room, &online, false)
         .await
         .map_err(ApiError::from)?;
+    st.server_groups
+        .attach_client_room_group(&mut room, s.user_id, &machine_id)
+        .await
+        .map_err(ApiError::from)?;
+    publish_room_changed(&st, owner, &id, &[s.user_id]).await;
     Ok(Json(json!({"room": room})))
 }
 
@@ -4863,10 +4930,8 @@ async fn client_rotate_room_secret(
     for e in failures {
         tracing::warn!("轮换密钥后同步共享失败：{e}");
     }
-    st.events.publish(s.user_id, EventKind::Rooms);
-    for target in &targets {
-        st.events.publish(target.friend_user_id, EventKind::Rooms);
-    }
+    let shared_friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
+    publish_room_changed(&st, s.user_id, &id, &shared_friends).await;
 
     st.audit
         .log(
@@ -4928,16 +4993,24 @@ async fn client_room_delete(
         tracing::warn!("删除房间后清理受管策略失败：{e}");
     }
 
+    let audience = st
+        .social
+        .room_participant_user_ids(s.user_id, &id)
+        .await
+        .unwrap_or_default();
     // 房间删除后清掉所有好友共享实例，避免好友设备上留下已删除房间。
     if let Ok(targets) = st.social.revoke_network(&id).await {
         let friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
         for e in st.social.sync(&st.web, &targets).await {
             tracing::warn!(network_id = %id, "删除房间后清理好友共享失败：{e}");
         }
-        st.events.publish_many(&friends, EventKind::Rooms);
         st.events.publish_many(&friends, EventKind::Notifications);
     }
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let mut room_audience = audience;
+    room_audience.push(s.user_id);
+    room_audience.sort_unstable();
+    room_audience.dedup();
+    st.events.publish_many(&room_audience, EventKind::Rooms);
     st.events.publish(s.user_id, EventKind::Friends);
     st.audit
         .log(s.user_id, &s.username, "network.delete", Some(&id), None, "ok")
@@ -5105,10 +5178,8 @@ async fn client_room_member_update(
     if refresh_room {
         refresh_room_after_member_change(&st, owner, &id).await;
     }
-    if let Some(friend) = share_friend {
-        st.events.publish(friend, EventKind::Rooms);
-    }
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let extra: Vec<i64> = share_friend.into_iter().collect();
+    publish_room_changed(&st, owner, &id, &extra).await;
     if let Some(detail) = ip_audit {
         st.audit
             .log(
@@ -5150,7 +5221,8 @@ async fn client_room_member_remove(
     let s = require_session(&st, &headers).await?;
     let id = validate_room_id(&id)?;
     let device = member_device_id(&member)?;
-    st.central
+    let owner = st
+        .central
         .network_owner(Some(s.user_id), &id)
         .await
         .map_err(ApiError::from)?;
@@ -5166,8 +5238,8 @@ async fn client_room_member_remove(
         .social
         .delete_room_member_note(s.user_id, &id, &device_note_key(&device))
         .await;
-    refresh_room_after_member_change(&st, s.user_id, &id).await;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    refresh_room_after_member_change(&st, owner, &id).await;
+    publish_room_changed(&st, owner, &id, &[]).await;
     st.audit
         .log(
             s.user_id,
@@ -5449,11 +5521,15 @@ async fn client_room_create(
         .client_room(s.user_id, &network_id, &machine_id, &online)
         .await
         .map_err(ApiError::from)?;
-    st.server_groups
-        .attach_room_group(&mut room, s.user_id)
+    st.social
+        .decorate_room_member_counts(s.user_id, &network_id, &mut room, &online, false)
         .await
         .map_err(ApiError::from)?;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    st.server_groups
+        .attach_client_room_group(&mut room, s.user_id, &machine_id)
+        .await
+        .map_err(ApiError::from)?;
+    publish_room_changed(&st, s.user_id, &network_id, &[]).await;
     Ok(Json(json!({"room": room})))
 }
 
@@ -5489,7 +5565,8 @@ async fn client_room_join(
         )));
     }
     // 只能操作自己的房间（管理员在客户端里同样只看自己的房间）。
-    st.central
+    let owner = st
+        .central
         .network_owner(Some(s.user_id), &id)
         .await
         .map_err(ApiError::from)?;
@@ -5520,8 +5597,12 @@ async fn client_room_join(
         if let Err(e) = ensure_member_hostname(&st, &s, &id, &machine_id).await {
             tracing::warn!(network_id = %id, "组网名称同步失败（不影响加入）：{e}");
         }
+        st.social
+            .decorate_room_member_counts(s.user_id, &id, &mut room, &online, false)
+            .await
+            .map_err(ApiError::from)?;
         st.server_groups
-            .attach_room_group(&mut room, s.user_id)
+            .attach_client_room_group(&mut room, s.user_id, &machine_id)
             .await
             .map_err(ApiError::from)?;
         return Ok(Json(json!({"room": room})));
@@ -5557,11 +5638,15 @@ async fn client_room_join(
         .client_room(s.user_id, &id, &machine_id, &online)
         .await
         .map_err(ApiError::from)?;
-    st.server_groups
-        .attach_room_group(&mut room, s.user_id)
+    st.social
+        .decorate_room_member_counts(s.user_id, &id, &mut room, &online, false)
         .await
         .map_err(ApiError::from)?;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    st.server_groups
+        .attach_client_room_group(&mut room, s.user_id, &machine_id)
+        .await
+        .map_err(ApiError::from)?;
+    publish_room_changed(&st, owner, &id, &[s.user_id]).await;
     Ok(Json(json!({"room": room})))
 }
 
@@ -5673,6 +5758,14 @@ async fn client_devices(
     let mut out = Vec::with_capacity(devices.len());
     for device in devices {
         let is_self = self_id == Some(device.machine_id.as_str());
+        let config_ready = if is_self {
+            st.social
+                .has_config_revision(s.user_id, &device.machine_id)
+                .await
+                .map_err(ApiError::from)?
+        } else {
+            false
+        };
         let online_flag = online.contains(&device.machine_id);
         let name = device
             .alias
@@ -5699,6 +5792,7 @@ async fn client_devices(
             "version": device.version,
             "online": online_flag,
             "is_self": is_self,
+            "config_ready": config_ready,
             "last_seen_time": device.last_seen_time,
             "rooms": device_rooms,
         }));
@@ -5871,10 +5965,12 @@ async fn client_device_remove(
 
     // 删除成功后再清成员关系：官方删除设备不会动 network_members。
     let mut room_errors = 0usize;
+    let mut owned_rooms: Vec<String> = Vec::new();
     match st.central.device_rooms(s.user_id).await {
         Ok(rooms) => {
             if let Some(list) = rooms.get(&machine_id) {
                 for room in list {
+                    owned_rooms.push(room.network_id.clone());
                     if let Err(e) = st
                         .web
                         .remove_member(&auth, &room.network_id, &machine_id)
@@ -5891,6 +5987,11 @@ async fn client_device_remove(
             tracing::warn!("移除设备后读取房间成员失败：{e}");
         }
     }
+    let shared_room_owners = st
+        .social
+        .device_shared_room_owners(s.user_id, &machine_id)
+        .await
+        .unwrap_or_default();
     let mut share_errors = 0usize;
     match st.social.leave_device_shares(s.user_id, &machine_id).await {
         Ok(targets) if !targets.is_empty() => {
@@ -5918,7 +6019,21 @@ async fn client_device_remove(
             0
         }
     };
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let mut affected_rooms: Vec<(i64, String)> = owned_rooms
+        .into_iter()
+        .map(|network_id| (s.user_id, network_id))
+        .collect();
+    affected_rooms.extend(shared_room_owners);
+    affected_rooms.sort_unstable();
+    affected_rooms.dedup();
+    for (owner_user_id, network_id) in &affected_rooms {
+        let extra: &[i64] = if *owner_user_id == s.user_id {
+            &[]
+        } else {
+            &[s.user_id]
+        };
+        publish_room_changed(&st, *owner_user_id, network_id, extra).await;
+    }
     st.events.publish(s.user_id, EventKind::Friends);
     st.audit
         .log(
@@ -6740,12 +6855,8 @@ async fn client_revoke_invite(
     for e in st.social.sync(&st.web, &targets).await {
         tracing::warn!("吊销邀请码时同步失败：{e}");
     }
-    st.events
-        .publish_many(
-            &targets.iter().map(|t| t.friend_user_id).collect::<Vec<_>>(),
-            EventKind::Rooms,
-        );
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
+    publish_room_changed(&st, s.user_id, &id, &friends).await;
     st.events.publish(s.user_id, EventKind::Notifications);
     st.audit
         .log(
@@ -6813,9 +6924,14 @@ async fn client_redeem_invite(
     for e in st.social.sync(&st.web, &outcome.targets).await {
         tracing::warn!("兑换邀请码后同步失败：{e}");
     }
-    st.events.publish(s.user_id, EventKind::Rooms);
+    publish_room_changed(
+        &st,
+        outcome.owner_user_id,
+        &outcome.network_id,
+        &[s.user_id],
+    )
+    .await;
     st.events.publish(s.user_id, EventKind::Notifications);
-    st.events.publish(outcome.owner_user_id, EventKind::Rooms);
     if outcome.pending_approval {
         st.events
             .publish(outcome.owner_user_id, EventKind::Notifications);
@@ -6830,12 +6946,17 @@ async fn client_redeem_invite(
             "ok",
         )
         .await;
-    let view = st
+    let online = online_devices(&st).await;
+    let mut view = st
         .social
-        .invited_room_view(s.user_id, &outcome.network_id, &machine_id)
+        .invited_room_view(s.user_id, &outcome.network_id, &machine_id, &online)
         .await
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::conflict("邀请码已兑换，但房间下发失败，请稍后重试"))?;
+    st.server_groups
+        .attach_client_room_group(&mut view, s.user_id, &machine_id)
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(json!({"room": view})))
 }
 
@@ -6863,10 +6984,8 @@ async fn client_resync_shares(
         .map_err(ApiError::from)?;
     let total = targets.len();
     let errors = st.social.sync(&st.web, &targets).await;
-    st.events.publish(s.user_id, EventKind::Rooms);
-    for target in &targets {
-        st.events.publish(target.friend_user_id, EventKind::Rooms);
-    }
+    let friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
+    publish_room_changed(&st, s.user_id, &id, &friends).await;
     st.audit
         .log(
             s.user_id,
@@ -6921,9 +7040,9 @@ async fn client_approve_share(
             .map_err(ApiError::from)?
     };
     let errors = st.social.sync(&st.web, &targets).await;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let friends: Vec<i64> = targets.iter().map(|t| t.friend_user_id).collect();
+    publish_room_changed(&st, owner, &id, &friends).await;
     for target in &targets {
-        st.events.publish(target.friend_user_id, EventKind::Rooms);
         st.events
             .publish(target.friend_user_id, EventKind::Notifications);
     }
@@ -6954,7 +7073,8 @@ async fn client_reject_share(
         st.metrics.inc_rate_limited("share_decide");
         return Err(ApiError::too_many("审批操作过于频繁，请稍后再试"));
     }
-    st.central
+    let owner = st
+        .central
         .network_owner(Some(s.user_id), &id)
         .await
         .map_err(ApiError::from)?;
@@ -6967,10 +7087,10 @@ async fn client_reject_share(
         .social
         .delete_room_member_note(s.user_id, &id, &share_note_key(&share_id))
         .await;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    let extra: Vec<i64> = if guest > 0 { vec![guest] } else { Vec::new() };
+    publish_room_changed(&st, owner, &id, &extra).await;
     st.events.publish(s.user_id, EventKind::Notifications);
     if guest > 0 {
-        st.events.publish(guest, EventKind::Rooms);
         st.events.publish(guest, EventKind::Notifications);
     }
     st.audit
@@ -7043,9 +7163,8 @@ async fn client_share_room(
     for e in st.social.sync(&st.web, &targets).await {
         tracing::warn!("好友共享房间同步失败：{e}");
     }
-    st.events.publish(s.user_id, EventKind::Rooms);
+    publish_room_changed(&st, owner, &id, &[req.friend_user_id]).await;
     st.events.publish(s.user_id, EventKind::Friends);
-    st.events.publish(req.friend_user_id, EventKind::Rooms);
     st.events
         .publish(req.friend_user_id, EventKind::Notifications);
     st.audit
@@ -7082,9 +7201,8 @@ async fn client_unshare_room(
     for e in st.social.sync(&st.web, &targets).await {
         tracing::warn!("撤销好友共享失败：{e}");
     }
-    st.events.publish(s.user_id, EventKind::Rooms);
+    publish_room_changed(&st, s.user_id, &id, &[friend_id]).await;
     st.events.publish(s.user_id, EventKind::Friends);
-    st.events.publish(friend_id, EventKind::Rooms);
     st.events.publish(friend_id, EventKind::Notifications);
     st.audit
         .log(
@@ -7166,6 +7284,7 @@ async fn client_room_leave(
         .shared_room_view(s.user_id, &id, &machine_id)
         .await
         .map_err(ApiError::from)?;
+    let shared_owner = st.central.network_owner(None, &id).await.ok();
     if let Some(targets) = st
         .social
         .leave_shared(s.user_id, &id, &machine_id)
@@ -7175,7 +7294,12 @@ async fn client_room_leave(
         for e in st.social.sync(&st.web, &targets).await {
             tracing::warn!("退出共享房间时同步失败：{e}");
         }
-        st.events.publish(s.user_id, EventKind::Rooms);
+        match shared_owner {
+            Some(owner) => {
+                publish_room_changed(&st, owner, &id, &[s.user_id]).await;
+            }
+            None => st.events.publish(s.user_id, EventKind::Rooms),
+        }
         st.events.publish(s.user_id, EventKind::Notifications);
         st.audit
             .log(
@@ -7191,7 +7315,8 @@ async fn client_room_leave(
         // 正常解析并将这一行从列表移除。
         return Ok(Json(json!({ "room": shared_view })));
     }
-    st.central
+    let owner = st
+        .central
         .network_owner(Some(s.user_id), &id)
         .await
         .map_err(ApiError::from)?;
@@ -7232,11 +7357,15 @@ async fn client_room_leave(
         .client_room(s.user_id, &id, &machine_id, &online)
         .await
         .map_err(ApiError::from)?;
-    st.server_groups
-        .attach_room_group(&mut room, s.user_id)
+    st.social
+        .decorate_room_member_counts(s.user_id, &id, &mut room, &online, false)
         .await
         .map_err(ApiError::from)?;
-    st.events.publish(s.user_id, EventKind::Rooms);
+    st.server_groups
+        .attach_client_room_group(&mut room, s.user_id, &machine_id)
+        .await
+        .map_err(ApiError::from)?;
+    publish_room_changed(&st, owner, &id, &[s.user_id]).await;
     Ok(Json(json!({"room": room})))
 }
 
@@ -7795,6 +7924,8 @@ mod tests {
             "CREATE TABLE devices ( \
                 user_id INTEGER, machine_id TEXT, hostname TEXT, alias TEXT, \
                 easytier_version TEXT, device_os TEXT, client_url TEXT, last_seen_time TEXT)",
+            "CREATE TABLE managed_config_revisions ( \
+                user_id INTEGER, device_id TEXT, config_revision TEXT)",
             "CREATE TABLE blocked_devices ( \
                 user_id INTEGER NOT NULL, machine_id TEXT NOT NULL, \
                 hostname TEXT NOT NULL DEFAULT '', blocked_time TEXT NOT NULL, \
@@ -8026,6 +8157,93 @@ mod tests {
             !body.to_string().contains("127.0.0.1:22020"),
             "个人资料不得返回中心组网入口"
         );
+
+        drop(app);
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn client_devices_marks_self_config_ready_only_after_managed_revision_exists() {
+        let (state, path) = test_state().await;
+        let alice = state.users.create("alice", "alicepass123").await.unwrap();
+        seed_session(&state, "alice-devices-token", alice.id, "alice", false).await;
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
+        for (machine, hostname) in [("device-self", "alice-pc"), ("device-other", "alice-laptop")] {
+            sqlx::query(
+                "INSERT INTO devices (user_id, machine_id, hostname, alias, easytier_version, \
+                 device_os, client_url, last_seen_time) \
+                 VALUES (?1, ?2, ?3, NULL, '2.7.1', '{}', NULL, '100')",
+            )
+            .bind(alice.id)
+            .bind(machine)
+            .bind(hostname)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        drop(pool);
+
+        let app = router(state.clone());
+        let (status, body) = call(
+            &app,
+            Method::GET,
+            "/api/client/devices?machine_id=device-self",
+            Some("alice-devices-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let devices = body["devices"].as_array().unwrap();
+        let myself = devices
+            .iter()
+            .find(|device| device["machine_id"] == "device-self")
+            .unwrap();
+        let other = devices
+            .iter()
+            .find(|device| device["machine_id"] == "device-other")
+            .unwrap();
+        assert_eq!(myself["is_self"], true);
+        assert_eq!(myself["config_ready"], false);
+        assert_eq!(other["is_self"], false);
+        assert_eq!(other["config_ready"], false);
+
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO managed_config_revisions (user_id, device_id, config_revision) \
+             VALUES (?1, 'device-self', 'rev-1')",
+        )
+        .bind(alice.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        drop(pool);
+
+        let (status, body) = call(
+            &app,
+            Method::GET,
+            "/api/client/devices?machine_id=device-self",
+            Some("alice-devices-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let myself = body["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|device| device["machine_id"] == "device-self")
+            .unwrap();
+        assert_eq!(myself["config_ready"], true);
+        let text = body.to_string();
+        assert!(!text.contains("client_url"));
+        assert!(!text.contains("network_secret"));
+        assert!(!text.contains("peer_urls"));
+        assert!(!text.contains("config_revision"));
 
         drop(app);
         drop(state);
@@ -10605,6 +10823,134 @@ mod tests {
         assert_eq!(state.events.subscriber_count(7), 0);
         assert!(state.metrics.render(None).contains("control_api_sse_connections 0"));
         drop(app);
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn room_changes_notify_shared_participants_and_presence_changes_only_relevant_rooms() {
+        let (state, path) = test_state().await;
+        {
+            let pool = state.central.pool();
+            sqlx::query(
+                "INSERT OR IGNORE INTO users (id, username, password) VALUES \
+                 (1, 'alice', ''), (2, 'bob', ''), (3, 'carol', ''), (4, 'dave', '')",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO bintier_room_shares \
+                 (share_id, owner_user_id, network_id, friend_user_id, machine_id, \
+                  state, access, created_at, updated_at) \
+                 VALUES ('share-connect', 1, 'room-1', 2, 'm2', 'active', 'connect', 0, 0), \
+                        ('share-view', 1, 'room-1', 3, 'm3', 'active', 'view', 0, 0), \
+                        ('share-revoked', 1, 'room-1', 4, 'm4', 'revoked', 'connect', 0, 0)",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO network_members (user_id, network_id, device_id) \
+                 VALUES (1, 'room-1', 'owner-pc')",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let (guard1, mut rx1) = state.events.subscribe(1, "s1".into()).unwrap();
+        let (guard2, mut rx2) = state.events.subscribe(2, "s2".into()).unwrap();
+        let (guard3, mut rx3) = state.events.subscribe(3, "s3".into()).unwrap();
+        let (guard4, mut rx4) = state.events.subscribe(4, "s4".into()).unwrap();
+
+        publish_room_changed(&state, 1, "room-1", &[]).await;
+        for rx in [&mut rx1, &mut rx2, &mut rx3] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("成员变化事件超时")
+                .unwrap();
+            assert!(matches!(
+                event,
+                crate::events::BusEvent::Change {
+                    kind: EventKind::Rooms,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), rx4.recv())
+                .await
+                .is_err(),
+            "已撤销共享不接收成员变化事件"
+        );
+
+        let empty = std::collections::HashSet::new();
+        let owner_online: std::collections::HashSet<String> =
+            ["owner-pc".to_string()].into_iter().collect();
+        assert_eq!(
+            changed_online_machines(&empty, &owner_online),
+            vec!["owner-pc".to_string()]
+        );
+        publish_presence_changes(&state, &empty, &owner_online).await;
+        for rx in [&mut rx1, &mut rx2, &mut rx3] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("在线状态事件超时")
+                .unwrap();
+            assert!(matches!(
+                event,
+                crate::events::BusEvent::Change {
+                    kind: EventKind::Rooms,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), rx4.recv())
+                .await
+                .is_err(),
+            "已撤销共享不接收在线状态事件"
+        );
+
+        // 共享成员上线同样命中房间；与任何房间无关的设备变化不触发通知。
+        let both_online: std::collections::HashSet<String> = ["owner-pc", "m2"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        publish_presence_changes(&state, &owner_online, &both_online).await;
+        for rx in [&mut rx1, &mut rx2, &mut rx3] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("共享成员在线状态事件超时")
+                .unwrap();
+            assert!(matches!(
+                event,
+                crate::events::BusEvent::Change {
+                    kind: EventKind::Rooms,
+                    ..
+                }
+            ));
+        }
+        let mut with_unrelated = both_online.clone();
+        with_unrelated.insert("unrelated-device".to_string());
+        publish_presence_changes(&state, &both_online, &with_unrelated).await;
+        for rx in [&mut rx1, &mut rx2, &mut rx3, &mut rx4] {
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(80), rx.recv())
+                    .await
+                    .is_err(),
+                "无关设备上下线不应触发通知"
+            );
+        }
+
+        drop(guard1);
+        drop(guard2);
+        drop(guard3);
+        drop(guard4);
+        drop(rx1);
+        drop(rx2);
+        drop(rx3);
+        drop(rx4);
         drop(state);
         let _ = std::fs::remove_file(path);
     }

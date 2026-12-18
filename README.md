@@ -2,13 +2,14 @@
 
 # BinTierControl
 
-**基于 EasyTier 2.7.1 的中心化组网控制、运维与桌面接入平台**
+**基于 EasyTier 2.7.1 的中心化组网控制、运维与桌面 / Android 接入平台**
 
 把服务器、密钥与组网配置留在中心，让客户端只需登录、进房与组网。
 
 [![Version](https://img.shields.io/badge/version-b1.0.0-2563eb?style=flat-square)](https://github.com/houdun-binge/BinTierControl/releases)
 [![EasyTier](https://img.shields.io/badge/EasyTier-2.7.1-2563eb?style=flat-square)](https://github.com/EasyTier/EasyTier)
 [![Desktop](https://img.shields.io/badge/desktop-Windows%2010%20%7C%2011-0078d4?style=flat-square&logo=windows11&logoColor=white)](#版本与兼容性)
+[![Android](https://img.shields.io/badge/android-8.0%2B%20arm64-3b82f6?style=flat-square&logo=android&logoColor=white)](#版本与兼容性)
 [![Rust](https://img.shields.io/badge/Rust-stable-ce422b?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18%20%2F%2019-149eca?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
@@ -30,7 +31,7 @@
 > - **本地开发**：仅当中心与客户端同机时才可填 `http://127.0.0.1:18080`，**不要**在分发给其他机器的客户端中保留该回环地址；
 > - **不要填**：`udp://...:22020`（EasyTier 配置服务地址）或 EasyTier 服务器节点地址；不能带 `/api` 等路径、查询参数、`#` 片段或令牌；
 > - **编译期绑定**：地址写入客户端二进制，运行时不可修改，界面中也没有更换中心的入口；更换中心地址必须重新编译客户端；
-> - **失败行为**：未设置或格式非法时，客户端编译直接失败。`cargo test --workspace` 与 Tauri 桌面壳编译都会校验该变量。
+> - **失败行为**：未设置或格式非法时，客户端编译直接失败。`cargo test --workspace`、Tauri 桌面壳与 Android 构建都会校验该变量。
 
 ---
 
@@ -42,9 +43,9 @@
 
 ## 项目简介
 
-**BinTierControl** 是一个中心化的 EasyTier 组网管理平台，由 Rust 业务控制面、受管中继网关、React 管理中心与 Windows 桌面客户端组成。平台将网络配置、节点选择、邀请审批、会话与权限收口到中心，客户端只使用中心下发或托管的配置完成组网。
+**BinTierControl** 是一个中心化的 EasyTier 组网管理平台，由 Rust 业务控制面、受管中继网关、React 管理中心、Windows 桌面客户端与 Android 客户端组成。平台将网络配置、节点选择、邀请审批、会话与权限收口到中心，客户端只使用中心下发或托管的配置完成组网。
 
-> BinTierControl is a centralized control plane, admin console, and Windows desktop client for EasyTier 2.7.1 networking. Network endpoints, keys, and peer configuration stay under central management and are never exposed in the client UI.
+> BinTierControl is a centralized control plane, admin console, Windows desktop client, and Android client for EasyTier 2.7.1 networking. Network endpoints, keys, and peer configuration stay under central management and are never exposed in the client UI.
 
 ### 设计原则
 
@@ -53,7 +54,7 @@
 | **中心统一配置** | 服务器组、网段、入口与网络密钥由中心生成和下发，客户端不提供手动服务器、对等入口或公网节点扫描 |
 | **最小暴露面** | 服务器地址、网络密钥、peer URL、`machine_id`、令牌与 cookie 不进入客户端展示、通知、普通错误、日志、指标或审计 |
 | **节点通过服务器组使用** | EasyTier 服务器节点不能由客户端单独选择，管理员通过服务器组将多个节点动态绑定到房间 |
-| **严格内核准入** | 桌面端与节点准入统一固定为 EasyTier **2.7.1**，其他版本一律拒绝 |
+| **严格内核准入** | 桌面端、Android 客户端与节点准入统一固定为 EasyTier **2.7.1**，其他版本一律拒绝 |
 | **可运维与可审计** | 会话持久化、SSE 实时更新与轮询降级、限流、审计脱敏导出、备份恢复与令牌轮换均内建 |
 
 ## 界面预览
@@ -86,7 +87,20 @@
 | ![客户端房间页](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/client-room.png) | ![客户端房间成员](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/client-room-members.png) |
 | **房间**：选择中心可用服务器组创建或加入房间，进入后按需授权 TUN | **成员**：在线状态、系统、内核版本、最后在线、备注与固定虚拟 IP |
 
-更多页面说明与操作步骤见 [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南)、[客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南) 与 [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始)。
+### Android 客户端
+
+以下为 `android/design-preview` 的界面预览（演示数据，不代表真机实拍），不包含真实服务器地址、网络密钥、设备标识或令牌。正式 APK 在未登录时只显示登录门禁，不挂载主界面底部导航；具体行为以 Android 客户端说明为准。
+
+| 登录与个人资料 | 房间与组网 |
+| --- | --- |
+| ![Android 登录预览](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-login.png) | ![Android 网络概览](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-home.png) |
+| **登录门禁**：中心统一账号；仅保存 Android Keystore 加密令牌，不保存密码 | **概览**：登录不自动组网，进入已加入房间后才请求系统 VPN 授权 |
+| ![Android 房间列表](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-rooms.png) | ![Android 房间详情](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-room-detail.png) |
+| **房间**：选择中心服务器组创建或加入，管理邀请码、待确认申请与只读共享 | **房间详情**：系统、版本、最后在线、备注与固定虚拟 IP；当前设备受保护 |
+| ![Android 联系人与共享](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-contacts.png) | ![Android 个人资料（深色）](https://raw.githubusercontent.com/houdun-binge/BinTierControl/master/wiki/images/android-profile-dark.png) |
+| **联系人**：好友关系与按房间授权共享；不提供聊天或文件传输 | **个人资料**：等级有效期、房间余量、服务器组范围；支持浅色 / 深色主题 |
+
+更多页面说明与操作步骤见 [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南)、[桌面客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南)、[Android 客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/Android客户端使用指南) 与 [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始)。
 
 ## 核心能力
 
@@ -94,9 +108,10 @@
 | --- | --- |
 | 账号与会话 | 中心注册 / 登录、Argon2 密码哈希、共享 SQLite 限流、持久化会话、记住登录、单会话 / 全部会话下线、账号禁用与启用 |
 | 房间 | 创建、加入、退出、重命名、删除、网络密钥轮换、一次性邀请码、审批、失败重试、历史与诊断 |
-| 服务器组 | 登记并验证 EasyTier 2.7.1 服务器节点，组成服务器组；成员或启停变化立即刷新绑定房间，下一次配置同步或重连生效 |
+| 服务器组 | 登记并验证 EasyTier 2.7.1 服务器节点，组成服务器组；成员或启停变化立即刷新绑定房间，官方发布新修订后桌面端与 Android 自动有序重建并恢复（非无损热切换） |
 | 用户等级 | 内置「普通 / Plus / Pro」及自定义等级；支持房间上限、单房成员上限、可用服务器组范围、限时等级到期自动回退 |
 | 成员管理 | 系统 / 版本 / 最后在线 / 房主备注、固定虚拟 IP 校验与冲突处理、回收与脱敏审计 |
+| Android 客户端 | Jetpack Compose 五栏底部导航、中心登录门禁、个人资料与等级权益、房间与邀请审批、联系人共享、设备管理、Android Keystore 记住登录、按需 `VpnService` + EasyTier 2.7.1 共享 TUN |
 | 强制下线 | 吊销中心会话、关闭 SSE，并阻断官方配置服务在重新登录前的自动重连；普通 P2P 数据面的边界见下文 |
 | 受管中继数据面 | `relay-gateway` 按房间计量、令牌桶限速、周期流量额度与超额阻断；默认关闭，需完成部署验证后开启 |
 | 可观测性 | `x-request-id`、脱敏访问日志、健康 / 就绪探针、令牌保护 `/metrics`、审计 180 天分批清理与脱敏导出 |
@@ -110,6 +125,7 @@
 - 房间统一使用 EasyTier 2.7.1 **标准加密模式**（`secure_mode=false`），不强制 Noise 独立握手；
 - 控制面在登记、变更端点或重新启用服务器节点前，使用受控探针验证对端内核版本，仅精确 **2.7.1** 可通过；
 - 桌面客户端当前支持 **Windows 10/11**；管理中心、控制面与中继网关可在支持 Rust、Node.js 与 SQLite 的环境运行；
+- Android 客户端当前支持 **Android 8.0+（`arm64-v8a`）**，包名 `dev.bintier.control`；真实 APK 已通过按需 VPN 组网、共享 TUN 多房间绑定、动态配置恢复与成员计数刷新验收，剩余边界见下文；
 - 应用更新源默认留空，未配置真实更新源时不会访问旧发布渠道。
 
 ## 系统架构
@@ -135,10 +151,10 @@
         │ 配置同步 / 重连
         ▼
 ┌──────────────────────────────────────────────────────────┐
-│ 桌面客户端 client/（Tauri 2 + React + Rust workspace）   │
-│ 登录门禁 → 个人资料/房间/设备 → 按需 UAC → Wintun        │
+│ 桌面端 client/（Tauri 2 + React + Rust）+ Android 客户端  │
+│ 登录门禁 → 房间 / 成员 → 按需 UAC / 系统 VPN → TUN       │
 └──────────────────────────┬───────────────────────────────┘
-                           │ EasyTier 2.7.1
+                           │ EasyTier 2.7.1 / 标准加密模式
                            ▼
              中心下发的服务器组（多个 EasyTier 服务器节点）
 ```
@@ -150,6 +166,7 @@
 | 受管中继网关 | `server/relay-gateway` | 房间级 TCP 转发、令牌桶限速、周期流量账本、主备领导租约 |
 | 管理中心 | `web/control-web` | 管理员运维、全局策略、节点与服务器组、用户等级、审计 |
 | 桌面客户端 | `client/` | Tauri 2 桌面壳、React UI、登录门禁、按需提权与 Wintun 组网 |
+| Android 客户端 | `android/` | Kotlin + Jetpack Compose、五栏底部导航、同一中心接口、按需 `VpnService` 与 EasyTier 2.7.1 原生库 |
 | 运维脚本 | `scripts/` | Linux 安装、数据库备份恢复、真实进程验收与 SSE 降级代理 |
 | 文档 | `wiki/` | 使用、部署、安全与测试手册 |
 
@@ -164,6 +181,7 @@
 - Node.js 20 LTS 或更高版本
 - Git、MSVC Build Tools、WebView2 Runtime
 - 管理员权限仅在客户端进入房间创建 Wintun 时按需请求 UAC
+- 可选：Android 构建环境（JDK、Android SDK、Gradle，详见 Android 说明）
 
 ### 2. 获取代码与 EasyTier 2.7.1
 
@@ -320,11 +338,11 @@ sudo journalctl -u easytier@default.service -n 100 --no-pager
         ↓
 配置全局组网模式与用户等级
         ↓
-用户登录桌面客户端，选择服务器组创建房间
+用户登录桌面端或 Android 客户端，选择服务器组创建房间
         ↓
 生成邀请码，受邀用户兑换并等待审批
         ↓
-点击“进入房间”，UAC 授权后启动 TUN 内核
+点击“进入房间”，按需完成 UAC / Android 系统 VPN 授权后启动 TUN
         ↓
 验证在线成员、连接状态、固定虚拟 IP 与流量统计
 ```
@@ -391,6 +409,18 @@ cargo +stable-x86_64-pc-windows-msvc test --features updater
 cargo +stable-x86_64-pc-windows-msvc check --release --features updater
 ```
 
+### Android 客户端
+
+Android 客户端是独立的 Jetpack Compose 工程（包名 `dev.bintier.control`，`arm64-v8a`，Android 8.0+），内置 EasyTier 2.7.1 原生库与共享 TUN。构建同样必须设置 `BINTIER_CENTER_SERVER`；debug 构建允许明文 HTTP，release 构建关闭明文流量、生产环境必须使用 HTTPS。
+
+```powershell
+cd android
+$env:BINTIER_CENTER_SERVER = "https://center.example.com"
+gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --offline --no-daemon --console=plain
+```
+
+APK 输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。当前基线：85 项 JVM 单测通过、Debug 构建与 Lint 通过、原生库 16 KB ELF 对齐与 `zipalign -c -P 16 4` 通过；真机完成按需 VPN 组网、共享 TUN 多房间绑定、动态服务器组切换恢复与成员计数实时刷新。操作说明见 [Android 客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/Android客户端使用指南)，完整范围与边界见 [android/README.md](https://github.com/houdun-binge/BinTierControl/blob/master/android/README.md)。
+
 ### 运维脚本与真实进程验收
 
 ```powershell
@@ -412,6 +442,8 @@ node scripts/e2e-relay-load.mjs
 - **多实例范围**：当前验证单主机多进程共享 SQLite；跨主机共享数据库、跨机高并发压测、异地备份与自动令牌轮换尚未完成；
 - **管理员权限边界**：管理员可查看他人房间但不能修改成员、邀请或房间设置；官方 API 不支持房间所有权转让或跨账号代封设备；
 - **房间成员移除**：不会立即切断已建立的 P2P 连接，变更在下次配置同步或重连时生效；
+- **Android 验证边界**：系统设置页撤销 VPN 仅由单测覆盖；通知权限授予后的系统通知可见性、长时间后台存活、Doze / 厂商省电策略、大字号与横竖屏回归、release 签名仍未完成真机验收；
+- **Android 动态切换**：服务器组双节点切换已验证自动有序重建并恢复，但存在约 2 秒级中断窗口，不是无损热切换；复杂 NAT、跨运营商、跨区时延与长时间压力仍需专项验收；
 - **更新源与签名**：默认更新源为空；启用自动更新前必须配置真实发布源与签名策略。
 
 完整状态以 [常见问题](https://github.com/houdun-binge/BinTierControl/wiki/常见问题) 为准。
@@ -424,7 +456,8 @@ node scripts/e2e-relay-load.mjs
 | [快速开始](https://github.com/houdun-binge/BinTierControl/wiki/快速开始) | 从零启动系统并完成第一次组网 |
 | [系统架构](https://github.com/houdun-binge/BinTierControl/wiki/系统架构) | 组件、端口、数据表、权限与受管中继 |
 | [管理中心使用指南](https://github.com/houdun-binge/BinTierControl/wiki/管理台使用指南) | 七个导航逐页操作说明 |
-| [客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南) | 登录、房间、邀请、成员、共享与设置 |
+| [桌面客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/客户端使用指南) | 桌面端登录、房间、邀请、成员、共享与设置 |
+| [Android 客户端使用指南](https://github.com/houdun-binge/BinTierControl/wiki/Android客户端使用指南) | 安卓登录、五栏导航、按需 VPN 组网、房间、联系人、设备与隐私边界 |
 | [服务器节点与服务器组](https://github.com/houdun-binge/BinTierControl/wiki/服务器节点与服务器组) | 2.7.1 节点准入、受控探针与动态绑定 |
 | [用户等级与配额](https://github.com/houdun-binge/BinTierControl/wiki/用户等级与配额) | 内置 / 自定义等级、限时到期与权益计算 |
 | [部署与运维](https://github.com/houdun-binge/BinTierControl/wiki/部署与运维) | TLS、环境变量、备份恢复、令牌轮换与受管中继 |
@@ -438,6 +471,8 @@ node scripts/e2e-relay-load.mjs
 - [客户端安全说明](https://github.com/houdun-binge/BinTierControl/blob/master/client/SECURITY.md)
 - [客户端隐私说明](https://github.com/houdun-binge/BinTierControl/blob/master/client/PRIVACY.md)
 - [第三方组件声明](https://github.com/houdun-binge/BinTierControl/blob/master/client/THIRD-PARTY-NOTICES.md)
+- [Android 客户端说明](https://github.com/houdun-binge/BinTierControl/blob/master/android/README.md)
+- [Android 第三方组件声明](https://github.com/houdun-binge/BinTierControl/blob/master/android/THIRD-PARTY-NOTICES.md)
 
 ## 参与与许可
 

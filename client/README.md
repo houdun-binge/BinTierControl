@@ -4,6 +4,8 @@
 
 > 完整项目说明、部署与管理台文档见仓库根目录 [README.md](../README.md) 和 [Wiki 首页](../wiki/首页.md)。
 
+> **重要提示（编译客户端必读）**：编译 BinTierControl 客户端前必须通过环境变量 `BINTIER_CENTER_SERVER` 填写中心服务器地址。它是中心业务控制面 `control-api` 的 HTTP(S) API 入口（`http(s)://host[:port]`），例如生产环境 `https://center.example.com` 或直连 `http://<服务器IP>:18080`；不是 `udp://...:22020` 的 EasyTier 配置服务地址，也不是 EasyTier 服务器节点地址。地址不能带 `/api` 等路径、查询参数、片段或令牌；会在编译期写入二进制，运行时无法修改，更换中心地址必须重新编译。示例中的 `http://127.0.0.1:18080` 仅用于本机开发，实际构建请填写客户端所在机器能够访问到的真实中心服务器地址。
+
 ## 当前界面与能力
 
 - 采用 Google Workspace / Material 3 视觉语言，支持浅色、深色与窄屏布局；
@@ -60,7 +62,7 @@ Tauri 的 `frontendDist` 指向 `ui/dist`，因此必须先构建前端。
 
 ### 2. 客户端 Rust workspace
 
-`BINTIER_CENTER_SERVER` 是编译期必填变量：
+`BINTIER_CENTER_SERVER` 是编译期必填变量，必须填写客户端实际要连接的中心服务器地址（中心业务控制面 `control-api` 的 HTTP(S) API 入口，例如 `https://center.example.com` 或 `http://<服务器IP>:18080`）。下方示例 `http://127.0.0.1:18080` 仅用于本机开发：
 
 ```powershell
 cd client
@@ -72,10 +74,14 @@ cargo build --release -p bintier-app
 环境变量规则：
 
 - 只接受 `http://` 或 `https://` + `host[:port]`；
-- 不能包含路径、查询参数或令牌；
+- 不能包含 `/api` 等路径、查询参数、片段或令牌；
+- 不能填写 `udp://...:22020` 配置服务地址或 EasyTier 服务器节点地址；
+- 地址会写入二进制，运行时不可修改；更换中心地址必须重新编译；
 - 未设置或格式非法时编译直接失败。
 
 ### 3. 桌面壳（Windows MSVC）
+
+桌面壳编译同样依赖 `BINTIER_CENTER_SERVER`，请填写客户端可访问的真实中心服务器地址（示例仅用于本机开发）：
 
 ```powershell
 cd client/crates/bintier-desktop
@@ -108,6 +114,7 @@ npm run build
 npm run test:e2e
 
 cd client
+# 本地开发示例；实际构建请替换为真实中心服务器地址
 $env:BINTIER_CENTER_SERVER = "http://127.0.0.1:18080"
 cargo test --workspace
 

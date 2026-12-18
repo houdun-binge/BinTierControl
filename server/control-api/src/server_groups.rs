@@ -338,6 +338,7 @@ impl ServerGroupStore {
                 network_id TEXT NOT NULL, \
                 group_id TEXT NOT NULL, \
                 bound_at INTEGER NOT NULL, \
+                config_generation TEXT NOT NULL DEFAULT '', \
                 PRIMARY KEY (user_id, network_id))",
             "CREATE INDEX IF NOT EXISTS idx_bintier_rsg_group \
                 ON bintier_room_server_groups(group_id)",
@@ -379,6 +380,41 @@ impl ServerGroupStore {
                 "ALTER TABLE bintier_server_nodes \
                  ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0",
             )
+            .execute(&self.pool)
+            .await?;
+        }
+        let room_group_columns =
+            sqlx::query("PRAGMA table_info(bintier_room_server_groups)")
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<HashSet<_>>();
+        if !room_group_columns.contains("config_generation") {
+            sqlx::query(
+                "ALTER TABLE bintier_room_server_groups \
+                 ADD COLUMN config_generation TEXT NOT NULL DEFAULT ''",
+            )
+            .execute(&self.pool)
+            .await?;
+        }
+        let unversioned: Vec<(i64, String)> = sqlx::query(
+            "SELECT user_id, network_id FROM bintier_room_server_groups \
+             WHERE config_generation = ''",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| (row.get("user_id"), row.get("network_id")))
+        .collect();
+        for (user_id, network_id) in unversioned {
+            sqlx::query(
+                "UPDATE bintier_room_server_groups SET config_generation = ?1 \
+                 WHERE user_id = ?2 AND network_id = ?3",
+            )
+            .bind(new_config_generation())
+            .bind(user_id)
+            .bind(network_id)
             .execute(&self.pool)
             .await?;
         }
@@ -1448,14 +1484,17 @@ impl ServerGroupStore {
         }
         sqlx::query(
             "INSERT INTO bintier_room_server_groups \
-                (user_id, network_id, group_id, bound_at) VALUES (?1, ?2, ?3, ?4) \
+                (user_id, network_id, group_id, bound_at, config_generation) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(user_id, network_id) DO UPDATE SET \
-                group_id = excluded.group_id, bound_at = excluded.bound_at",
+                group_id = excluded.group_id, bound_at = excluded.bound_at, \
+                config_generation = excluded.config_generation",
         )
         .bind(user_id)
         .bind(network_id)
         .bind(group_id)
         .bind(now_secs())
+        .bind(new_config_generation())
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1673,6 +1712,15 @@ impl ServerGroupStore {
             let peers_changed = old_peers.as_deref() != Some(peer_json.as_str())
                 || old_method.as_deref() != Some(networking_method);
             if peers_changed || flags_changed {
+                sqlx::query(
+                    "UPDATE bintier_room_server_groups SET config_generation = ?1 \
+                     WHERE user_id = ?2 AND network_id = ?3",
+                )
+                .bind(new_config_generation())
+                .bind(user_id)
+                .bind(&network_id)
+                .execute(&self.pool)
+                .await?;
                 changed.push((user_id, network_id));
             }
         }
@@ -2079,9 +2127,219 @@ impl ServerGroupStore {
         Ok(())
     }
 
+    /// 客户端房间列表：补充不透明配置代际与“官方已发布”标记。
+    ///
+    /// 只有当前查看设备确实为可连接成员时，才检查其官方 managed-config；
+    /// 待确认、只读共享不返回服务器组元数据，也不会触发客户端重载。
+    pub async fn attach_client_room_groups(
+        &self,
+        rooms: &mut Value,
+        viewer_user_id: i64,
+        machine_id: &str,
+    ) -> Result<()> {
+        let Some(list) = rooms.get_mut("rooms").and_then(Value::as_array_mut) else {
+            return Ok(());
+        };
+        for room in list.iter_mut() {
+            let value = self
+                .client_room_group_value(room, viewer_user_id, machine_id)
+                .await?;
+            if let Some(obj) = room.as_object_mut() {
+                obj.insert("server_group".into(), value.unwrap_or(Value::Null));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn attach_client_room_group(
+        &self,
+        room: &mut Value,
+        viewer_user_id: i64,
+        machine_id: &str,
+    ) -> Result<()> {
+        let value = self
+            .client_room_group_value(room, viewer_user_id, machine_id)
+            .await?;
+        if let Some(obj) = room.as_object_mut() {
+            obj.insert("server_group".into(), value.unwrap_or(Value::Null));
+        }
+        Ok(())
+    }
+
+    async fn client_room_group_value(
+        &self,
+        room: &Value,
+        viewer_user_id: i64,
+        machine_id: &str,
+    ) -> Result<Option<Value>> {
+        let Some(network_id) = room.get("network_id").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let shared = room.get("shared").and_then(Value::as_bool).unwrap_or(false);
+        let joined = room.get("joined").and_then(Value::as_bool).unwrap_or(false);
+        let (owner, instance_id, connectable) = if shared {
+            if !joined
+                || room.get("share_state").and_then(Value::as_str) != Some("active")
+                || room.get("share_access").and_then(Value::as_str) != Some("connect")
+            {
+                return Ok(None);
+            }
+            let Some((owner, share_id)) = sqlx::query(
+                "SELECT owner_user_id, share_id FROM bintier_room_shares \
+                 WHERE friend_user_id = ?1 AND network_id = ?2 AND machine_id = ?3 \
+                   AND state = 'active' AND access = 'connect' \
+                 ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(viewer_user_id)
+            .bind(network_id)
+            .bind(machine_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .map(|row| (row.get::<i64, _>("owner_user_id"), row.get::<String, _>("share_id")))
+            else {
+                return Ok(None);
+            };
+            (owner, share_id, true)
+        } else {
+            (viewer_user_id, network_id.to_string(), joined)
+        };
+
+        let row = sqlx::query(
+            "SELECT g.group_id, g.name, rg.config_generation, \
+                    (SELECT COUNT(*) FROM bintier_server_group_members m \
+                     JOIN bintier_server_nodes n ON n.node_id = m.node_id \
+                     WHERE m.group_id = g.group_id AND n.enabled = 1 \
+                       AND n.kernel_version = '2.7.1' AND n.verified_at > 0) AS enabled_node_count \
+             FROM bintier_room_server_groups rg \
+             JOIN bintier_server_groups g ON g.group_id = rg.group_id \
+             WHERE rg.user_id = ?1 AND rg.network_id = ?2",
+        )
+        .bind(owner)
+        .bind(network_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let enabled: i64 = row.get("enabled_node_count");
+        let available = enabled > 0;
+        let config_synced = if connectable && available {
+            self.room_config_synced(
+                owner,
+                network_id,
+                viewer_user_id,
+                machine_id,
+                &instance_id,
+            )
+            .await?
+        } else {
+            false
+        };
+        Ok(Some(json!({
+            "group_id": row.get::<String, _>("group_id"),
+            "name": row.get::<String, _>("name"),
+            "enabled_node_count": enabled.max(0),
+            "available": available,
+            "config_generation": row.get::<String, _>("config_generation"),
+            "config_synced": config_synced,
+        })))
+    }
+
+    async fn room_config_synced(
+        &self,
+        owner: i64,
+        network_id: &str,
+        viewer_user_id: i64,
+        machine_id: &str,
+        instance_id: &str,
+    ) -> Result<bool> {
+        if !self.table_exists("managed_config_revisions").await?
+            || !self.table_exists("user_running_network_configs").await?
+        {
+            return Ok(false);
+        }
+        let has_revision: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM managed_config_revisions \
+             WHERE user_id = ?1 AND device_id = ?2",
+        )
+        .bind(viewer_user_id)
+        .bind(machine_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if has_revision == 0 {
+            return Ok(false);
+        }
+        let expected = sqlx::query(
+            "SELECT networking_method, peer_urls FROM networks \
+             WHERE user_id = ?1 AND id = ?2",
+        )
+        .bind(owner)
+        .bind(network_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(expected) = expected else {
+            return Ok(false);
+        };
+        let expected_method: Option<String> = expected.try_get("networking_method").ok();
+        let expected_peers_raw: Option<String> = expected.try_get("peer_urls").ok();
+        let expected_peers: Vec<String> = expected_peers_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+
+        let actual = sqlx::query(
+            "SELECT network_config, disabled FROM user_running_network_configs \
+             WHERE user_id = ?1 AND device_id = ?2 AND network_instance_id = ?3 \
+               AND source = 'web'",
+        )
+        .bind(viewer_user_id)
+        .bind(machine_id)
+        .bind(instance_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(actual) = actual else {
+            return Ok(false);
+        };
+        if actual.get::<i64, _>("disabled") != 0 {
+            return Ok(false);
+        }
+        let raw: String = actual.get("network_config");
+        let Ok(config) = serde_json::from_str::<Value>(&raw) else {
+            return Ok(false);
+        };
+        let actual_method = config
+            .get("networking_method")
+            .or_else(|| config.get("networkingMethod"))
+            .and_then(Value::as_str);
+        let actual_peers: Vec<String> = config
+            .get("peer_urls")
+            .or_else(|| config.get("peerUrls"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(methods_match(expected_method.as_deref(), actual_method)
+            && peers_match(&expected_peers, &actual_peers))
+    }
+
+    async fn table_exists(&self, name: &str) -> Result<bool> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count > 0)
+    }
+
     async fn room_group_value(&self, user_id: i64, network_id: &str) -> Result<Option<Value>> {
         let row = sqlx::query(
-            "SELECT g.group_id, g.name, \
+            "SELECT g.group_id, g.name, rg.config_generation, \
                     (SELECT COUNT(*) FROM bintier_server_group_members m \
                      JOIN bintier_server_nodes n ON n.node_id = m.node_id \
                      WHERE m.group_id = g.group_id AND n.enabled = 1 \
@@ -2101,13 +2359,15 @@ impl ServerGroupStore {
                 "name": r.get::<String, _>("name"),
                 "enabled_node_count": enabled.max(0),
                 "available": enabled > 0,
+                "config_generation": r.get::<String, _>("config_generation"),
+                "config_synced": false,
             })
         }))
     }
 
     async fn room_group_map(&self) -> Result<HashMap<(i64, String), Value>> {
         let rows = sqlx::query(
-            "SELECT rg.user_id, rg.network_id, g.group_id, g.name, \
+            "SELECT rg.user_id, rg.network_id, g.group_id, g.name, rg.config_generation, \
                     (SELECT COUNT(*) FROM bintier_server_group_members m \
                      JOIN bintier_server_nodes n ON n.node_id = m.node_id \
                      WHERE m.group_id = g.group_id AND n.enabled = 1 \
@@ -2125,6 +2385,8 @@ impl ServerGroupStore {
                 "name": r.get::<String, _>("name"),
                 "enabled_node_count": enabled.max(0),
                 "available": enabled > 0,
+                "config_generation": r.get::<String, _>("config_generation"),
+                "config_synced": false,
             });
             map.insert(
                 (r.get::<i64, _>("user_id"), r.get::<String, _>("network_id")),
@@ -2133,6 +2395,33 @@ impl ServerGroupStore {
         }
         Ok(map)
     }
+}
+
+fn new_config_generation() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn methods_match(expected: Option<&str>, actual: Option<&str>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    match expected.unwrap_or("") {
+        "Standalone" => actual == "Standalone",
+        "PublicServer" => actual == "PublicServer",
+        "Manual" => actual == "Manual",
+        _ => false,
+    }
+}
+
+fn peers_match(expected: &[String], actual: &[String]) -> bool {
+    if expected.len() != actual.len() {
+        return false;
+    }
+    let mut expected = expected.to_vec();
+    let mut actual = actual.to_vec();
+    expected.sort();
+    actual.sort();
+    expected == actual
 }
 
 fn node_view_from_row(row: sqlx::sqlite::SqliteRow) -> ServerNodeView {
@@ -2184,6 +2473,38 @@ mod tests {
         .unwrap();
         drop(pool);
         let db = path.to_string_lossy().to_string();
+        let store = ServerGroupStore::open(&db).await.unwrap();
+        (store, db)
+    }
+
+    async fn client_config_store() -> (ServerGroupStore, String) {
+        let path = std::env::temp_dir().join(format!(
+            "bintier-server-group-sync-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = path.to_string_lossy().to_string();
+        let pool = SqlitePool::connect(&format!("sqlite://{db}?mode=rwc"))
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE TABLE networks (user_id INTEGER, id TEXT, display_name TEXT, \
+                network_name TEXT, networking_method TEXT, virtual_cidr TEXT, \
+                secure_mode INTEGER, create_time TEXT, peer_urls TEXT DEFAULT '[]')",
+            "INSERT INTO networks (user_id, id, display_name, network_name, \
+                networking_method, virtual_cidr, secure_mode, create_time, peer_urls) \
+             VALUES (7, 'room-1', '华南房间', 'room-1', 'Standalone', '10.144.2.0/24', 1, '1', '[]')",
+            "CREATE TABLE managed_config_revisions ( \
+                user_id INTEGER, device_id TEXT, config_revision TEXT)",
+            "CREATE TABLE user_running_network_configs ( \
+                user_id INTEGER, device_id TEXT, network_instance_id TEXT, \
+                network_config TEXT, source TEXT, disabled INTEGER DEFAULT 0)",
+            "CREATE TABLE bintier_room_shares ( \
+                share_id TEXT PRIMARY KEY, owner_user_id INTEGER, network_id TEXT, \
+                friend_user_id INTEGER, machine_id TEXT, state TEXT, access TEXT)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        drop(pool);
         let store = ServerGroupStore::open(&db).await.unwrap();
         (store, db)
     }
@@ -2657,6 +2978,197 @@ mod tests {
         assert!(!client_json.contains("tcp://"));
         assert!(!client_json.contains("华南一区"));
         assert_eq!(group.enabled_node_count, 1);
+    }
+
+    #[tokio::test]
+    async fn client_room_group_waits_for_official_config_and_exposes_no_endpoints() {
+        let (store, db) = client_config_store().await;
+        let first = store
+            .create_node("华南一区", "tcp://10.1.1.1:11010", true)
+            .await
+            .unwrap();
+        let second = store
+            .create_node("华南二区", "tcp://10.1.1.2:11010", true)
+            .await
+            .unwrap();
+        let group = store
+            .create_group("华南节点", "华南机房", &[first.node_id.clone()])
+            .await
+            .unwrap();
+        store
+            .bind_room(7, "room-1", &group.group_id)
+            .await
+            .unwrap();
+        let changed = store.refresh_group_rooms(&group.group_id).await.unwrap();
+        assert_eq!(changed, vec![(7, "room-1".to_string())]);
+        let generation_one: String = sqlx::query_scalar(
+            "SELECT config_generation FROM bintier_room_server_groups \
+             WHERE user_id = 7 AND network_id = 'room-1'",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        let expected_one: Vec<String> = vec!["tcp://10.1.1.1:11010".to_string()];
+        let config_one = json!({
+            "networking_method": "Manual",
+            "peer_urls": expected_one,
+        });
+
+        let mut rooms = json!({"rooms": [{
+            "network_id": "room-1",
+            "joined": true,
+            "shared": false,
+            "is_owner": true
+        }]});
+        store
+            .attach_client_room_groups(&mut rooms, 7, "machine-1")
+            .await
+            .unwrap();
+        assert_eq!(rooms["rooms"][0]["server_group"]["config_synced"], false);
+        assert_eq!(
+            rooms["rooms"][0]["server_group"]["config_generation"],
+            generation_one
+        );
+        let visible = serde_json::to_string(&rooms).unwrap();
+        assert!(!visible.contains("10.1.1.1"));
+        assert!(!visible.contains("tcp://"));
+
+        sqlx::query(
+            "INSERT INTO managed_config_revisions \
+             (user_id, device_id, config_revision) VALUES (7, 'machine-1', 'revision-1')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_running_network_configs \
+             (user_id, device_id, network_instance_id, network_config, source, disabled) \
+             VALUES (7, 'machine-1', 'room-1', ?1, 'web', 0)",
+        )
+        .bind(config_one.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store
+            .attach_client_room_groups(&mut rooms, 7, "machine-1")
+            .await
+            .unwrap();
+        assert_eq!(rooms["rooms"][0]["server_group"]["config_synced"], true);
+
+        store
+            .set_group_nodes(
+                &group.group_id,
+                &[first.node_id.clone(), second.node_id.clone()],
+            )
+            .await
+            .unwrap();
+        let generation_two: String = sqlx::query_scalar(
+            "SELECT config_generation FROM bintier_room_server_groups \
+             WHERE user_id = 7 AND network_id = 'room-1'",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_ne!(generation_one, generation_two);
+        store
+            .attach_client_room_groups(&mut rooms, 7, "machine-1")
+            .await
+            .unwrap();
+        assert_eq!(rooms["rooms"][0]["server_group"]["config_synced"], false);
+        assert_eq!(
+            rooms["rooms"][0]["server_group"]["config_generation"],
+            generation_two
+        );
+
+        let expected_two = vec![
+            "tcp://10.1.1.1:11010".to_string(),
+            "tcp://10.1.1.2:11010".to_string(),
+        ];
+        sqlx::query(
+            "UPDATE user_running_network_configs SET network_config = ?1 \
+             WHERE user_id = 7 AND device_id = 'machine-1' \
+               AND network_instance_id = 'room-1'",
+        )
+        .bind(
+            json!({
+                "networking_method": "Manual",
+                "peer_urls": expected_two,
+            })
+            .to_string(),
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store
+            .attach_client_room_groups(&mut rooms, 7, "machine-1")
+            .await
+            .unwrap();
+        assert_eq!(rooms["rooms"][0]["server_group"]["config_synced"], true);
+
+        sqlx::query(
+            "INSERT INTO bintier_room_shares \
+             (share_id, owner_user_id, network_id, friend_user_id, machine_id, state, access) \
+             VALUES ('share-1', 7, 'room-1', 9, 'machine-2', 'active', 'connect')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO managed_config_revisions \
+             (user_id, device_id, config_revision) VALUES (9, 'machine-2', 'revision-2')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_running_network_configs \
+             (user_id, device_id, network_instance_id, network_config, source, disabled) \
+             VALUES (9, 'machine-2', 'share-1', ?1, 'web', 0)",
+        )
+        .bind(
+            json!({
+                "networking_method": "Manual",
+                "peer_urls": [
+                    "tcp://10.1.1.1:11010",
+                    "tcp://10.1.1.2:11010"
+                ],
+            })
+            .to_string(),
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let mut shared = json!({"rooms": [{
+            "network_id": "room-1",
+            "joined": true,
+            "shared": true,
+            "is_owner": false,
+            "share_state": "active",
+            "share_access": "connect"
+        }]});
+        store
+            .attach_client_room_groups(&mut shared, 9, "machine-2")
+            .await
+            .unwrap();
+        assert_eq!(shared["rooms"][0]["server_group"]["config_synced"], true);
+        let shared_visible = serde_json::to_string(&shared).unwrap();
+        assert!(!shared_visible.contains("10.1.1.2"));
+        assert!(!shared_visible.contains("tcp://"));
+
+        let mut read_only = json!({"rooms": [{
+            "network_id": "room-1",
+            "joined": false,
+            "shared": true,
+            "is_owner": false,
+            "share_state": "active",
+            "share_access": "view"
+        }]});
+        store
+            .attach_client_room_groups(&mut read_only, 9, "machine-2")
+            .await
+            .unwrap();
+        assert!(read_only["rooms"][0]["server_group"].is_null());
+        let _ = std::fs::remove_file(db);
     }
 
     async fn relay_test_store() -> (ServerGroupStore, Arc<RelayStore>, String) {

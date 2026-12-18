@@ -2630,6 +2630,10 @@ pub async fn invite_uses(
         .await?)
     }
 
+    pub async fn has_config_revision(&self, user_id: i64, machine_id: &str) -> Result<bool> {
+        Ok(self.revision(user_id, machine_id).await?.is_some())
+    }
+
     /// 按当前库状态计算一次同步内容。409 重试时必须重新计算，
     /// 否则会把重试期间已被撤销的共享重新写回对方设备。
     async fn sync_payload(
@@ -2792,6 +2796,146 @@ pub async fn invite_uses(
         Err(SocialError::app("share_sync_failed", message))
     }
 
+    /// 房间展示口径的成员总数与在线数：官方成员 + 已生效或待同步的 connect 共享。
+    ///
+    /// 待确认申请（requested）和只读共享（view）既不计成员数，也不计在线数。
+    pub async fn room_member_counts(
+        &self,
+        owner_user_id: i64,
+        network_id: &str,
+        online: &HashSet<String>,
+    ) -> Result<(i64, i64)> {
+        let devices: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT device_id FROM network_members WHERE user_id = ?1 AND network_id = ?2",
+        )
+        .bind(owner_user_id)
+        .bind(network_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut total = 0i64;
+        let mut online_count = 0i64;
+        for device in devices {
+            total += 1;
+            if device
+                .as_deref()
+                .map(|m| online.contains(m))
+                .unwrap_or(false)
+            {
+                online_count += 1;
+            }
+        }
+        let share_machines: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT machine_id FROM bintier_room_shares \
+             WHERE owner_user_id = ?1 AND network_id = ?2 \
+               AND state IN ('pending','active') AND access = 'connect'",
+        )
+        .bind(owner_user_id)
+        .bind(network_id)
+        .fetch_all(&self.pool)
+        .await?;
+        for machine in share_machines {
+            total += 1;
+            if machine
+                .as_deref()
+                .map(|m| online.contains(m))
+                .unwrap_or(false)
+            {
+                online_count += 1;
+            }
+        }
+        Ok((total, online_count))
+    }
+
+    /// 房间当前所有相关用户的 ID：房主之外还包含申请中、待同步与已连接的共享成员。
+    ///
+    /// 成员变化时用它把 `rooms` 事件广播给全部参与者，避免只有房主刷新、
+    /// 其他在线成员的房间概览停留在旧人数。
+    pub async fn room_participant_user_ids(
+        &self,
+        owner_user_id: i64,
+        network_id: &str,
+    ) -> Result<Vec<i64>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT friend_user_id FROM bintier_room_shares \
+             WHERE owner_user_id = ?1 AND network_id = ?2 \
+               AND state IN ('requested','pending','active')",
+        )
+        .bind(owner_user_id)
+        .bind(network_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids)
+    }
+
+    /// 设备被移除前，找出它作为共享成员参与的房间（房主, 房间）。
+    pub async fn device_shared_room_owners(
+        &self,
+        friend_user_id: i64,
+        machine_id: &str,
+    ) -> Result<Vec<(i64, String)>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT owner_user_id, network_id FROM bintier_room_shares \
+             WHERE friend_user_id = ?1 AND machine_id = ?2 \
+               AND state IN ('requested','pending','active')",
+        )
+        .bind(friend_user_id)
+        .bind(machine_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// 某台设备上线状态变化时，找出展示口径包含它的房间（房主, 房间）。
+    ///
+    /// 官方成员按 `network_members.device_id` 匹配，共享成员按可连接的
+    /// `pending`/`active` 共享匹配；只读共享与申请不参与在线人数。
+    pub async fn rooms_watching_machine(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<(i64, String)>> {
+        let mut rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT user_id, network_id FROM network_members \
+             WHERE device_id = ?1",
+        )
+        .bind(machine_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let shared: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT owner_user_id, network_id FROM bintier_room_shares \
+             WHERE machine_id = ?1 AND state IN ('pending','active') \
+               AND access = 'connect'",
+        )
+        .bind(machine_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.extend(shared);
+        rows.sort_unstable();
+        rows.dedup();
+        Ok(rows)
+    }
+
+    /// 用合并后的成员口径覆盖客户端房间视图中的计数；待确认/只读视图保持 0。
+    pub async fn decorate_room_member_counts(
+        &self,
+        owner_user_id: i64,
+        network_id: &str,
+        room: &mut Value,
+        online: &HashSet<String>,
+        masked: bool,
+    ) -> Result<()> {
+        let (total, online_count) = if masked {
+            (0, 0)
+        } else {
+            self.room_member_counts(owner_user_id, network_id, online)
+                .await?
+        };
+        if let Some(obj) = room.as_object_mut() {
+            obj.insert("member_count".into(), json!(total));
+            obj.insert("online_member_count".into(), json!(online_count));
+        }
+        Ok(())
+    }
+
     /// 给客户端房间列表补充好友共享信息，并追加好友共享给我的房间。
     pub async fn decorate_rooms(
         &self,
@@ -2816,6 +2960,9 @@ pub async fn invite_uses(
                 .bind(&network_id)
                 .fetch_all(&self.pool)
                 .await?;
+                let (member_count, online_count) = self
+                    .room_member_counts(user_id, &network_id, online)
+                    .await?;
                 let mut friends = HashSet::new();
                 let mut online_friends = HashSet::new();
                 let mut pending_requests = 0usize;
@@ -2841,6 +2988,8 @@ pub async fn invite_uses(
                     }
                 }
                 if let Some(obj) = room.as_object_mut() {
+                    obj.insert("member_count".into(), json!(member_count));
+                    obj.insert("online_member_count".into(), json!(online_count));
                     obj.insert("friend_share_count".into(), json!(friends.len()));
                     obj.insert(
                         "friend_share_online_count".into(),
@@ -2856,7 +3005,7 @@ pub async fn invite_uses(
             return Ok(());
         }
         let shared = sqlx::query(
-            "SELECT s.share_id, s.network_id, s.state, s.access, s.allocated_ipv4, \
+            "SELECT s.share_id, s.owner_user_id, s.network_id, s.state, s.access, s.allocated_ipv4, \
                     n.display_name, n.network_name, n.networking_method, n.virtual_cidr, \
                     u.username AS owner_username, \
                     EXISTS(SELECT 1 FROM bintier_room_invite_uses iu \
@@ -2872,33 +3021,46 @@ pub async fn invite_uses(
         .bind(machine_id)
         .fetch_all(&self.pool)
         .await?;
+        let mut shared_entries = Vec::with_capacity(shared.len());
+        for row in shared {
+            let state: String = row.get("state");
+            let access: String = row.get("access");
+            let view = access == "view";
+            // 待审批与只读共享都不入网：不暴露网络标识、网段与分配地址。
+            let masked = view || state == "requested";
+            let owner_user_id: i64 = row.get("owner_user_id");
+            let network_id: String = row.get("network_id");
+            let mut entry = json!({
+                "network_id": network_id.clone(),
+                "display_name": row.get::<String, _>("display_name"),
+                "network_name": if masked { String::new() } else { row.get::<String, _>("network_name") },
+                "networking_method": if masked { String::new() } else { row.get::<String, _>("networking_method") },
+                "virtual_cidr": if masked { Value::Null } else { json!(row.get::<Option<String>, _>("virtual_cidr")) },
+                "virtual_ipv4": if masked { Value::Null } else { json!(row.get::<Option<String>, _>("allocated_ipv4")) },
+                "member_count": 0,
+                "online_member_count": 0,
+                "joined": !view && state == "active",
+                "shared": true,
+                "is_owner": false,
+                "invited": row.get::<i64, _>("invited") != 0,
+                "owner_username": row.get::<String, _>("owner_username"),
+                "share_state": state,
+                "share_access": access,
+                "friend_share_count": 0,
+                "friend_share_online_count": 0,
+            });
+            self.decorate_room_member_counts(
+                owner_user_id,
+                &network_id,
+                &mut entry,
+                online,
+                masked,
+            )
+            .await?;
+            shared_entries.push(entry);
+        }
         if let Some(list) = rooms.get_mut("rooms").and_then(Value::as_array_mut) {
-            for row in shared {
-                let state: String = row.get("state");
-                let access: String = row.get("access");
-                let view = access == "view";
-                // 待审批与只读共享都不入网：不暴露网络标识、网段与分配地址。
-                let masked = view || state == "requested";
-                list.push(json!({
-                    "network_id": row.get::<String, _>("network_id"),
-                    "display_name": row.get::<String, _>("display_name"),
-                    "network_name": if masked { String::new() } else { row.get::<String, _>("network_name") },
-                    "networking_method": if masked { String::new() } else { row.get::<String, _>("networking_method") },
-                    "virtual_cidr": if masked { Value::Null } else { json!(row.get::<Option<String>, _>("virtual_cidr")) },
-                    "virtual_ipv4": if masked { Value::Null } else { json!(row.get::<Option<String>, _>("allocated_ipv4")) },
-                    "member_count": 0,
-                    "online_member_count": 0,
-                    "joined": !view && state == "active",
-                    "shared": true,
-                    "is_owner": false,
-                    "invited": row.get::<i64, _>("invited") != 0,
-                    "owner_username": row.get::<String, _>("owner_username"),
-                    "share_state": state,
-                    "share_access": access,
-                    "friend_share_count": 0,
-                    "friend_share_online_count": 0,
-                }));
-            }
+            list.extend(shared_entries);
         }
         Ok(())
     }
@@ -3047,9 +3209,10 @@ pub async fn shared_room_view(
         guest: i64,
         network_id: &str,
         machine_id: &str,
+        online: &HashSet<String>,
     ) -> Result<Option<Value>> {
         let row = sqlx::query(
-            "SELECT s.state, s.access, s.allocated_ipv4, n.display_name, n.network_name, \
+            "SELECT s.owner_user_id, s.state, s.access, s.allocated_ipv4, n.display_name, n.network_name, \
                     n.networking_method, n.virtual_cidr, u.username AS owner_username \
              FROM bintier_room_shares s \
              JOIN networks n ON n.user_id = s.owner_user_id AND n.id = s.network_id \
@@ -3063,12 +3226,16 @@ pub async fn shared_room_view(
         .bind(machine_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|r| {
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        {
             let state: String = r.get("state");
             let access: String = r.get("access");
             // 只读共享与待审批申请一样：不下发配置，也不暴露网络细节。
             let masked = state == "requested" || access == "view";
-            json!({
+            let owner_user_id: i64 = r.get("owner_user_id");
+            let mut entry = json!({
                 "network_id": network_id,
                 "display_name": r.get::<String, _>("display_name"),
                 "network_name": if masked { String::new() } else { r.get::<String, _>("network_name") },
@@ -3086,8 +3253,17 @@ pub async fn shared_room_view(
                 "share_access": access,
                 "friend_share_count": 0,
                 "friend_share_online_count": 0,
-            })
-        }))
+            });
+            self.decorate_room_member_counts(
+                owner_user_id,
+                network_id,
+                &mut entry,
+                online,
+                masked,
+            )
+            .await?;
+            Ok(Some(entry))
+        }
     }
 }
 
@@ -3374,6 +3550,21 @@ mod tests {
             .unwrap();
         }
         assert_eq!(db.room_member_seat_count(1, "room-1").await.unwrap(), 3);
+        let online: HashSet<String> = [
+            "owner-pc",
+            "m-active",
+            "m-requested",
+            "m-view",
+            "m-revoked",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(
+            db.room_member_counts(1, "room-1", &online).await.unwrap(),
+            (3, 2),
+            "只有官方成员与 connect 共享计入成员数；待确认、只读和已撤销共享均排除"
+        );
 
         drop(pool);
         drop(db);
@@ -3693,7 +3884,7 @@ mod tests {
             "CREATE TABLE devices (user_id INTEGER, machine_id TEXT, hostname TEXT, \
                 alias TEXT, easytier_version TEXT, device_os TEXT, last_seen_time TEXT)",
             "CREATE TABLE managed_config_revisions (user_id INTEGER, device_id TEXT, config_revision TEXT)",
-            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
+            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, device_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
             "CREATE TABLE networks ( \
                 user_id INTEGER, id TEXT, display_name TEXT, network_name TEXT, \
                 network_secret TEXT, networking_method TEXT, peer_urls TEXT, \
@@ -3767,12 +3958,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shares[0]["invited"], true);
+        let online: HashSet<String> = ["m2".to_string()].into_iter().collect();
         let mut rooms = json!({"rooms": []});
-        db.decorate_rooms(2, "m2", &mut rooms, &HashSet::new())
+        db.decorate_rooms(2, "m2", &mut rooms, &online)
             .await
             .unwrap();
         assert_eq!(rooms["rooms"][0]["invited"], true);
         assert_eq!(rooms["rooms"][0]["shared"], true);
+        assert_eq!(rooms["rooms"][0]["member_count"], 1);
+        assert_eq!(rooms["rooms"][0]["online_member_count"], 1);
+        let mut owner_rooms = json!({"rooms": [{"network_id": "room-1"}]});
+        db.decorate_rooms(1, "owner-pc", &mut owner_rooms, &online)
+            .await
+            .unwrap();
+        assert_eq!(owner_rooms["rooms"][0]["member_count"], 1);
+        assert_eq!(owner_rooms["rooms"][0]["online_member_count"], 1);
 
         // 新邀请码兑换后吊销：共享被撤销并返回要同步的设备。
         let second = db.create_invite(1, "room-1", 24, 5, false).await.unwrap();
@@ -3798,6 +3998,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn room_audience_queries_cover_connect_members_and_ignore_readonly_or_revoked() {
+        let path = std::env::temp_dir().join(format!(
+            "bintier-room-audience-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = SocialDb::open(path.to_str().unwrap()).await.unwrap();
+        let pool = SqlitePool::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            path.display()
+        ))
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO users VALUES (1, 'alice'), (2, 'bob'), (3, 'carol'), \
+             (4, 'dave'), (5, 'erin'), (6, 'frank'), (7, 'gina')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, device_id TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO network_members (user_id, network_id, device_id) \
+             VALUES (1, 'room-1', 'owner-pc'), (1, 'room-1', 'm-connect')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (share_id, friend_id, machine_id, state, access) in [
+            ("s-connect", 2, "m-connect", "active", "connect"),
+            ("s-pending", 4, "m-pending", "pending", "connect"),
+            ("s-requested", 5, "m-requested", "requested", "connect"),
+            ("s-revoked", 6, "m-revoked", "revoked", "connect"),
+            ("s-left", 7, "m-left", "left", "connect"),
+            ("s-view", 3, "m-view", "active", "view"),
+        ] {
+            sqlx::query(
+                "INSERT INTO bintier_room_shares \
+                 (share_id, owner_user_id, network_id, friend_user_id, machine_id, \
+                  state, access, created_at, updated_at) \
+                 VALUES (?1, 1, 'room-1', ?2, ?3, ?4, ?5, 0, 0)",
+            )
+            .bind(share_id)
+            .bind(friend_id)
+            .bind(machine_id)
+            .bind(state)
+            .bind(access)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // 通知对象包含申请中、待同步、已连接与只读共享成员；
+        // 已撤销/已退出共享不再属于房间，不接收事件。
+        let mut participant_ids = db.room_participant_user_ids(1, "room-1").await.unwrap();
+        participant_ids.sort_unstable();
+        assert_eq!(participant_ids, vec![2, 3, 4, 5]);
+
+        // 在线设备反查：官方成员和可连接共享都要命中，并去重。
+        assert_eq!(
+            db.rooms_watching_machine("m-connect").await.unwrap(),
+            vec![(1, "room-1".to_string())]
+        );
+        assert_eq!(
+            db.rooms_watching_machine("owner-pc").await.unwrap(),
+            vec![(1, "room-1".to_string())]
+        );
+        assert_eq!(
+            db.rooms_watching_machine("m-pending").await.unwrap(),
+            vec![(1, "room-1".to_string())]
+        );
+        for excluded in ["m-view", "m-requested", "m-revoked", "m-left", "unknown"] {
+            assert!(
+                db.rooms_watching_machine(excluded).await.unwrap().is_empty(),
+                "{excluded} 不应触发房间在线人数刷新"
+            );
+        }
+
+        // 移除设备时的共享房主反查：仍然有效的 connect/view 共享都要返回，
+        // 已撤销的共享不再返回。
+        assert_eq!(
+            db.device_shared_room_owners(2, "m-connect").await.unwrap(),
+            vec![(1, "room-1".to_string())]
+        );
+        assert_eq!(
+            db.device_shared_room_owners(3, "m-view").await.unwrap(),
+            vec![(1, "room-1".to_string())]
+        );
+        assert!(db
+            .device_shared_room_owners(6, "m-revoked")
+            .await
+            .unwrap()
+            .is_empty());
+
+        drop(pool);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn invite_approval_gates_config_and_refunds_slots() {
         let path = std::env::temp_dir().join(format!(
             "bintier-invite-approval-{}.db",
@@ -3815,7 +4123,7 @@ mod tests {
             "CREATE TABLE devices (user_id INTEGER, machine_id TEXT, hostname TEXT, \
                 alias TEXT, easytier_version TEXT, device_os TEXT, last_seen_time TEXT)",
             "CREATE TABLE managed_config_revisions (user_id INTEGER, device_id TEXT, config_revision TEXT)",
-            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
+            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, device_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
             "CREATE TABLE networks ( \
                 user_id INTEGER, id TEXT, display_name TEXT, network_name TEXT, \
                 network_secret TEXT, networking_method TEXT, peer_urls TEXT, \
@@ -4112,7 +4420,7 @@ mod tests {
             "CREATE TABLE devices (user_id INTEGER, machine_id TEXT, hostname TEXT, \
                 alias TEXT, easytier_version TEXT, device_os TEXT, last_seen_time TEXT)",
             "CREATE TABLE managed_config_revisions (user_id INTEGER, device_id TEXT, config_revision TEXT)",
-            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
+            "CREATE TABLE network_members (user_id INTEGER, network_id TEXT, device_id TEXT, virtual_ipv4 TEXT, allocated_ipv4 TEXT)",
             "CREATE TABLE networks ( \
                 user_id INTEGER, id TEXT, display_name TEXT, network_name TEXT, \
                 network_secret TEXT, networking_method TEXT, peer_urls TEXT, \
@@ -4196,7 +4504,7 @@ mod tests {
 
         // 兑换视图回显也只读共享要脱敏，不能把网络标识带出去。
         let view = db
-            .invited_room_view(2, "room-1", "m2")
+            .invited_room_view(2, "room-1", "m2", &HashSet::new())
             .await
             .unwrap()
             .unwrap();

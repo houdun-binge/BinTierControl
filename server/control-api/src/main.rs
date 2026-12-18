@@ -189,6 +189,30 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // 在线状态兜底：EasyTier 内核连接/断开导致的官方会话变化不经过控制面
+    // 写接口，定期对比会话集合，只向相关房间推送 `rooms` 刷新在线人数。
+    let presence_state = state.clone();
+    tokio::spawn(async move {
+        let mut seen: Option<std::collections::HashSet<String>> = None;
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(8));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let Ok(sessions) = presence_state.web.list_sessions().await else {
+                continue;
+            };
+            let current: std::collections::HashSet<String> = sessions
+                .into_iter()
+                .filter(|session| !session.machine_id.is_empty())
+                .map(|session| session.machine_id)
+                .collect();
+            if let Some(previous) = seen.as_ref() {
+                api::publish_presence_changes(&presence_state, previous, &current).await;
+            }
+            seen = Some(current);
+        }
+    });
+
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
     tracing::info!(
